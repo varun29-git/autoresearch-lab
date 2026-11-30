@@ -1,0 +1,12 @@
+{
+ "total_parameters": 1707657216,
+ "total_tensors": 226,
+ "hidden_size": 2048,
+ "num_hidden_layers": 28,
+ "num_attention_heads": 8,
+ "num_key_value_heads": 2,
+ "intermediate_size": 6656,
+ "vocab_size": 131072,
+ "tie_word_embeddings": true,
+ "bytes_total": 3415314432
+}

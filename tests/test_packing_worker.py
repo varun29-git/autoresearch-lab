@@ -114,6 +114,24 @@ class PackingWorkerTests(unittest.TestCase):
                 validate_completion(worker.plan,{'physical_creation_finished':True,
                     'all_curriculum_quotas_satisfied':False,'totals':{'content_tokens':8},'results':results})
 
+    def test_explicit_stratum_targets_replace_historical_weights(self):
+        with tempfile.TemporaryDirectory() as t:
+            jobs = Path(t)/'jobs.jsonl'
+            jobs.write_text(''.join(json.dumps({'packing_leaf':'ta/source','packing_stratum':s,
+                'kind':'fresh_native_source'})+'\n' for s in ['math','wiki','rqa']))
+            worker = object.__new__(Worker)
+            worker.plan = {'jobs_path':str(jobs),'source_targets':{'ta/source':10},
+                'source_stratum_targets':{'ta/source':{'math':7,'wiki':3}}}
+            worker.event = lambda *args,**kw:None
+            worker.process_stratum = lambda leaf,stratum,js,target:{'leaf':leaf,'stratum':stratum,
+                'target':target,'selected':target,'shortfall':0}
+            results = worker.select_sources()
+            self.assertEqual({r['stratum']:r['target'] for r in results},{'math':7,'wiki':3})
+            for bad in ({'math':7,'wiki':2},{'math':7,'other':3}):
+                worker.plan['source_stratum_targets'] = {'ta/source':bad}
+                with self.assertRaisesRegex(ValueError,'explicit stratum targets'):
+                    worker.select_sources()
+
     def test_integer_quotas_conserve_rare_sources(self):
         out = integer_split(101, {'major': 99, 'rare': 1})
         self.assertEqual(out, {'major': 100, 'rare': 1})

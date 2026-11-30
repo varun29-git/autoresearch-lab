@@ -196,6 +196,30 @@ def test_selected_fp8_profiles_emit_norm_and_swiglu_codes():
     _, mb32_fused, _ = select(original, profile="mb32_fused")
     assert derived4.config.batch_size == derived4_alias.config.batch_size == 32
     assert world4["training"]["gradient_accumulation_steps"] == 4
+    assert world4["model"]["gradient_checkpointing"] is False
+    assert world4["training"]["shard_muon"] is True
+    assert balanced["training"]["shard_muon"] is True
+    _, single, _ = select(original, profile="single_gpu")
+    assert single["training"]["shard_muon"] is False
+    _, mb64, mb64_report = select(original, profile="world4_mb64")
+    assert mb64["model"]["gradient_checkpointing"] is False
+    assert mb64["training"]["gradient_accumulation_steps"] == 2
+    _, mb64_ddp64, _ = select(original, profile="world4_mb64_ddp64")
+    _, mb64_ddp128, _ = select(original, profile="world4_mb64_ddp128")
+    assert mb64_ddp64["training"]["ddp_bucket_cap_mb"] == 64
+    assert mb64_ddp128["training"]["ddp_bucket_cap_mb"] == 128
+    assert mb64_ddp64["model"]["gradient_checkpointing"] is False
+    assert mb64_ddp64["training"]["gradient_accumulation_steps"] == 2
+    assert mb64["training"]["shard_muon"] is True
+    assert mb64_report["global_sequences_per_update"] == 512
+    _, ddp64, _ = select(original, profile="world4_ddp64")
+    _, ddp128, _ = select(original, profile="world4_ddp128")
+    assert ddp64["training"]["ddp_bucket_cap_mb"] == 64
+    assert ddp128["training"]["ddp_bucket_cap_mb"] == 128
+    assert ddp64["model"] == world4["model"]
+    _, ck, _ = select(original, profile="world4_ck")
+    assert ck["model"]["local_attention_backend"] == "rocm_ck"
+    assert world4["model"]["local_attention_backend"] == ""
     assert world4_mb32["training"]["gradient_accumulation_steps"] == 4
     assert world4_report["allocation"]["eight_gpu_profile"] == "mb32_fused"
     assert world4["model"] == mb32_fused["model"]
@@ -206,6 +230,16 @@ def test_selected_fp8_profiles_emit_norm_and_swiglu_codes():
         select(original, profile="fused", candidate="bf16")
     with pytest.raises(ValueError, match="producer"):
         select(original, profile="world4", candidate="bf16")
+
+
+def test_production_refuses_activation_recomputation():
+    from terminus.model import BitNetLlamaConfig
+
+    _, config, _ = select(manifest(), profile="world4")
+    config["model"]["gradient_checkpointing"] = True
+    with pytest.raises(ValueError, match="recomput"):
+        validate_production(BitNetLlamaConfig(**config["model"]), TrainConfig(**config["training"]),
+                            OptimizerConfig(**config["optimizer"]))
 
 
 def test_explicit_backend_fallback_keeps_selected_batch_and_data_phases():

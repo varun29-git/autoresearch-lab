@@ -1,0 +1,10 @@
+{
+ "weights_bf16_gb": 5.034,
+ "weights_fp8_gb": 2.517,
+ "weights_ternary_2bit_gb": 0.629,
+ "embedding_bf16_gb": 0.535,
+ "embedding_int8_gb": 0.267,
+ "embedding_int4_gb": 0.134,
+ "kv_per_1k_tokens_gb": 0.043,
+ "kv_per_4k_tokens_gb": 0.172
+}

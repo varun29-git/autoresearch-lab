@@ -63,10 +63,18 @@ def _tokenizer(path, digest):
     return Native65kTokenizer(path, expected_sha256=digest)
 
 
+@lru_cache(maxsize=2)
+def _content_encoder(path, digest):
+    from .hf_content_encoder import HFContentEncoder
+    return HFContentEncoder(path, expected_sha256=digest)
+
+
 def job_fingerprint(job, plan):
     contract = {"job": job, "tokenizer_sha256": plan["tokenizer_sha256"],
                 "runtime_files": plan.get("runtime_files", {}),
                 "comparison": plan.get("comparison"), "schema": 1}
+    if plan.get("encoder", "native65k") != "native65k":
+        contract["encoder"] = plan["encoder"]
     return hashlib.sha256(json.dumps(contract, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -346,13 +354,19 @@ def convert_job(job, plan, work_root, profile=None):
         for path, digest in plan.get("runtime_files", {}).items():
             if file_sha256(path) != digest:
                 raise ValueError("runtime file changed: " + path)
-        tok = _tokenizer(plan["tokenizer_path"], plan["tokenizer_sha256"])
+        kind = plan.get("encoder", "native65k")
+        if kind not in ("native65k", "hf_content"):
+            raise ValueError("unknown content encoder")
+        if kind == "hf_content" and plan.get("comparison"):
+            raise ValueError("declared atom comparison is defined for native65k only")
+        tok = (_content_encoder if kind == "hf_content" else _tokenizer)(
+            plan["tokenizer_path"], plan["tokenizer_sha256"])
         result["encoder_identity"] = tok.identity()
         encoding_threads = plan.get("encoding_threads", 1)
         if type(encoding_threads) is not int or not 1 <= encoding_threads <= 32:
             raise ValueError("invalid native encoding thread count")
         encoder = tok
-        if encoding_threads > 1:
+        if encoding_threads > 1 and kind == "native65k":
             from terminus.tokenizer_parallel import native_batch_pool
             encoder = native_batch_pool(plan["tokenizer_path"], plan["tokenizer_sha256"], encoding_threads)
         result["encoding_threads"] = encoding_threads
@@ -366,6 +380,9 @@ def convert_job(job, plan, work_root, profile=None):
             selection_path.unlink(missing_ok=True)
             disk_selection = DiskSelection(selection_path)
         by_number = {}; by_uid = {}; expected_anchors = {}; seen = set()
+        prefix_limit = job.get("index_prefix_train_tokens"); prefix_taken = 0
+        if prefix_limit is not None and (type(prefix_limit) is not int or prefix_limit <= 0):
+            raise ValueError("index prefix limit must be a positive integer")
         for part_index, part in enumerate(job["parts"]):
             if type(part.get("validation")) is not bool:
                 raise ValueError("original holdout assignment must be explicit")
@@ -385,9 +402,16 @@ def convert_job(job, plan, work_root, profile=None):
                 for line in source_index:
                     if not line.strip(): continue
                     r = json.loads(line); count = r.get("n_tokens", r.get("token_count"))
+                    if count == 0 and type(count) is int and r.get("token_start", cursor) == cursor:
+                        continue  # an empty source document indexes no tokens and carries nothing
                     if type(count) is not int or count <= 0 or r.get("token_start", cursor) != cursor:
                         raise ValueError("index counts or split-local offsets are invalid")
-                    cursor += count; state["expected_documents"] += 1
+                    cursor += count
+                    if prefix_limit is not None and not part["validation"]:
+                        # Original index order; the remainder stays for a later conversion.
+                        if prefix_taken >= prefix_limit: continue
+                        prefix_taken += count
+                    state["expected_documents"] += 1
                     uid = str(r.get("doc_id", r.get("uuid", "")))
                     if not uid: raise ValueError("selected source identity missing")
                     row_key = r.get("row_key", "")
@@ -503,6 +527,8 @@ def convert_job(job, plan, work_root, profile=None):
                             "python_reference_file_matched": bool(part.get("reference_bin_sha256")),
                             "bin": publish(client, bucket, state["out_path"], key + ".uint16"),
                             "index": publish(client, bucket, state["index_path"], key + ".index.jsonl")})
+        if prefix_limit is not None:
+            result.update(index_prefix_train_tokens=prefix_limit, index_prefix_selected_old_tokens=prefix_taken)
         result.update(status="verified", source_key=job["source_key"], source_sha256=source_sha,
                       documents=processed, source_rows_scanned=scanned,
                       content_tokens=sum(s["tokens"] for s in part_states),

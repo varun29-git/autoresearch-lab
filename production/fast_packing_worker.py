@@ -29,7 +29,7 @@ from production.parallel_gzip import ParallelGzipWriter
 from production.document_packing import ShardWriter, file_sha, fragments
 from production.native_corpus import publish, _output_matches
 from production.packing_parallel import (download_verified, initialize,
-    pack_chunk, prepare_index, prepare_records, FragmentReference)
+    pack_chunk, prepare_index, prepare_records, FragmentReference, fragment_options)
 from production.packing_worker import (Worker as ReferenceWorker, Exclusions, fingerprint,
     bounded_map, validate_source_fallbacks)
 from production.preparation_queue import object_spec
@@ -39,6 +39,9 @@ class FastWorker(ReferenceWorker):
     def __init__(self, plan, work, profile=None):
         validate_source_fallbacks(plan)
         self.plan=plan;self.work=Path(work);self.work.mkdir(parents=True,exist_ok=True)
+        self.contract=plan.get('token_contract')
+        self.fragment_options=fragment_options(self.contract)
+        self.window=plan['sequence_length']-('bos' in self.fragment_options)
         if any(self.work.iterdir()):raise ValueError('nonempty working directory requires an explicit recovery plan')
         self.client=boto3.Session(profile_name=profile,region_name='us-east-1').client(
             's3',config=Config(max_pool_connections=32,connect_timeout=10,read_timeout=60,
@@ -141,6 +144,9 @@ class FastWorker(ReferenceWorker):
             if remove:self.release(path)
 
     def provenance_receipt(self, job, result):
+        if self.contract and 'forbidden' in self.contract and (
+                sorted(self.contract['forbidden'])!=result['encoder_identity'].get('control_token_ids')):
+            raise ValueError('token contract forbidden IDs differ from the content encoder control IDs')
         if job['job_id']not in self.source_receipt_ids:
             self.provenance.write((json.dumps(result,separators=(',',':'))+'\n').encode())
             self.source_receipt_ids.add(job['job_id'])
@@ -240,7 +246,8 @@ class FastWorker(ReferenceWorker):
                     if self.reservation_only:self.reserve(document,leaf,stratum,take,0)
                     else:
                         for part in fragments(tokens[row['token_start']:row['token_start']+take],document,
-                            length=self.plan['sequence_length'],document_end=take==row['n_tokens']):
+                            length=self.plan['sequence_length'],document_end=take==row['n_tokens'],
+                            **self.fragment_options):
                             buffer.append(part)
                             if len(buffer)>=self.plan['packing_buffer_fragments']:self.flush(buffer)
                     selected+=take
@@ -297,7 +304,8 @@ class FastWorker(ReferenceWorker):
                 path=self.input_path(spec,'.suffix.uint16');self.download(spec,path)
                 tokens=np.memmap(path,dtype='<u2',mode='r')
                 for part in fragments(tokens[begin:begin+take],document,length=self.plan['sequence_length'],
-                    offset=offset,document_end=offset+take==record['original_content_tokens']):
+                    offset=offset,document_end=offset+take==record['original_content_tokens'],
+                    **self.fragment_options):
                     buffer.append(part)
                     if len(buffer)>=self.plan['packing_buffer_fragments']:self.flush(buffer)
                 del tokens;self.release(path)
@@ -312,7 +320,8 @@ class FastWorker(ReferenceWorker):
     def flush(self, buffer):
         if not buffer:return
         seed=fingerprint([self.plan['seed'],self.stratum,self.buffer_number])
-        future=self.packing_pool.submit(pack_chunk,tuple(buffer),self.plan['sequence_length'],seed,str(self.scratch))
+        future=self.packing_pool.submit(pack_chunk,tuple(buffer),self.plan['sequence_length'],seed,str(self.scratch),
+                                        self.contract)
         self.pack_pending.append((future,self.leaf,self.stratum,self.buffer_paths))
         self.buffer_paths=set();buffer.clear();self.buffer_number+=1
         if len(self.pack_pending)>=self.plan.get('packing_prefetch',6):self.drain_pack()
@@ -331,7 +340,8 @@ class FastWorker(ReferenceWorker):
                 if self.current is None:
                     self.part_counter+=1
                     self.current=ShardWriter(self.scratch,'part-'+str(self.part_counter).zfill(6),
-                        length=self.plan['sequence_length'],buffer_bytes=64<<20,write_offsets=True)
+                        length=self.plan['sequence_length'],buffer_bytes=64<<20,write_offsets=True,
+                        contract=self.contract)
                     self.current_leaf,self.current_stratum=leaf,stratum
                 n=min(chunk['sequences']-start,self.plan['sequences_per_shard']-self.current.counts['sequences'])
                 stop=start+n;byte_count=n*self.plan['sequence_length']*2
@@ -484,8 +494,9 @@ class FastWorker(ReferenceWorker):
                          'leaf','stratum','_sha','_row_sha')}
                     complete=offset+n==record['original_content_tokens']
                     parts=(FragmentReference(str(target),begin,n,document,offset,complete,i)
-                        for i in range((n+self.plan['sequence_length']-1)//self.plan['sequence_length']))if references else fragments(
-                            tokens[begin:begin+n],document,length=self.plan['sequence_length'],offset=offset,document_end=complete)
+                        for i in range((n+self.window-1)//self.window))if references else fragments(
+                            tokens[begin:begin+n],document,length=self.plan['sequence_length'],offset=offset,document_end=complete,
+                            **self.fragment_options)
                     for part in parts:
                         if references:self.retain_buffer_input(target)
                         buffer.append(part)

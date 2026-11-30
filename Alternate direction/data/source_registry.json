@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "audit_date": "2026-11-18",
+  "rules": [
+    "A registry entry is not a dataset manifest or proof of content quality.",
+    "Pin downloaded files and checksums before training; repository revisions can change.",
+    "Deduplicate across sources and against every evaluation split.",
+    "Record-level license terms override a permissive aggregate label.",
+    "Unknown, NC, gated, or unreviewed terms block commercial training use."
+  ],
+  "sources": [
+    {
+      "repo_id": "ai4bharat/IndicCorpV2",
+      "revision": "2d7285e6ce14fdb3fb2449c9f89427b9f582ac3f",
+      "role": "CPT human-authored/web",
+      "license": "CC0-1.0 (dataset card; Hub license metadata absent)",
+      "commercial_use": "permitted subject to source/content review",
+      "quality_notes": "20.9B tokens claimed across 24 languages in the associated paper. Requires encoding, duplication, source-rights, and contamination inspection."
+    },
+    {
+      "repo_id": "ai4bharat/sangraha",
+      "revision": "8b813c3f62d37b2fa174d68c31e8b35ae2fe85e8",
+      "role": "CPT verified/unverified/synthetic",
+      "license": "CC-BY-4.0",
+      "commercial_use": "permitted with attribution and source/content review",
+      "quality_notes": "Card reports 251.321B tokens: 64.306B verified, 162.708B synthetic, 24.308B unverified. Synthetic Wikipedia translations dominate; separate the three components and do not count them as equivalent quality."
+    },
+    {
+      "repo_id": "nvidia/Nemotron-Pretraining-Indic-Specialized-v1",
+      "revision": "72d7d77ab56569cf0a09069542df42d0a39c6185",
+      "role": "CPT translated STEM/education/specialized",
+      "license": "record-specific CC-BY-4.0, CC-BY-SA-4.0, and GFDL-1.3",
+      "commercial_use": "record-level review required; ShareAlike/GFDL components are not equivalent to CC-BY",
+      "quality_notes": "Card reports 295.8B Gemma-tokenized output tokens and 1.14 TiB Parquet. Synthetic translation with automated judging/rewrite; native and romanized representations and source versions can overlap. No pinned source revisions or quantified cross-source deduplication. Output counts are not unique tokens in our tokenizer."
+    },
+    {
+      "repo_id": "nvidia/Nemotron-Pretraining-Indic-CC-v1",
+      "revision": "b91ee38c472e89b1e3ec7f91d54b6c2d2f1ca5d2",
+      "role": "CPT translated general web",
+      "license": "other; manual gate",
+      "commercial_use": "not authorized by this audit; inspect terms after separately authorized access",
+      "quality_notes": "Manual access gate returned 401 during this CPU audit. Do not bypass it or assume credentials constitute approval."
+    },
+    {
+      "repo_id": "wikimedia/wikipedia",
+      "revision": "b04c8d1ceb2f5cd4588862100d08de323dccfbaa",
+      "role": "CPT/reference and tokenizer smoke corpus only after manifest",
+      "license": "CC-BY-SA-3.0 and GFDL",
+      "commercial_use": "license/attribution/sharealike review required",
+      "quality_notes": "Likely represented in pretraining for all candidates. Never use its perplexity as an uncontaminated capability benchmark."
+    },
+    {
+      "repo_id": "ai4bharat/indic-align",
+      "revision": "032b6a9070e7f85f1a38e0506419f4590a20455a",
+      "role": "SFT/preference",
+      "license": "CC-BY-4.0",
+      "commercial_use": "permitted with attribution and subset/source review",
+      "quality_notes": "Multiple natural, translated, human Anudesh, and toxic/preference configs. Track synthetic versus human-authored rows and inspect safety subsets separately."
+    },
+    {
+      "repo_id": "sarvamai/samvaad-hi-v1",
+      "revision": "6439910cc9942885e90df1643a9137aecc54aeb5",
+      "role": "Hindi SFT",
+      "license": "Apache-2.0",
+      "commercial_use": "permitted with notices and content review",
+      "quality_notes": "Hindi conversational coverage only; does not solve the other six languages or establish human authorship."
+    },
+    {
+      "repo_id": "nvidia/OpenMathReasoning",
+      "revision": "d3d08664755704f422af97d43a7ff0ded4bd95df",
+      "role": "English math replay/SFT",
+      "license": "CC-BY-4.0",
+      "commercial_use": "permitted with attribution and problem-level decontamination",
+      "quality_notes": "Synthetic reasoning traces. Filter by correctness metadata and decontaminate against GSM8K/MATH/AIME and Indic derivatives."
+    },
+    {
+      "repo_id": "nvidia/OpenCodeReasoning-2",
+      "revision": "eadf535931451525f3e5621d0f960c240bc62fd9",
+      "role": "Code replay/SFT",
+      "license": "CC-BY-4.0",
+      "commercial_use": "permitted with attribution and benchmark decontamination",
+      "quality_notes": "Synthetic Python/C++ reasoning. Verify compilation/tests where available and decontaminate HumanEval/MBPP and near duplicates."
+    },
+    {
+      "repo_id": "open-thoughts/OpenThoughts3-1.2M",
+      "revision": "61bcf9d4eb38b30295efc2021227a63cc5bb34c8",
+      "role": "English reasoning replay/SFT",
+      "license": "Apache-2.0",
+      "commercial_use": "permitted with notices and source/provenance review",
+      "quality_notes": "Synthetic traces with domain/difficulty metadata; reasoning quality and contamination require row-level checks."
+    },
+    {
+      "repo_id": "open-r1/OpenR1-Math-220k",
+      "revision": "e4e141ec9dea9f8326f4d347be56105859b2bd68",
+      "role": "Verified math SFT",
+      "license": "Apache-2.0",
+      "commercial_use": "permitted with notices and decontamination",
+      "quality_notes": "Use correctness flags, but do not equate generator metadata with independent proof of correctness."
+    },
+    {
+      "repo_id": "nvidia/Llama-Nemotron-Post-Training-Dataset",
+      "revision": "ab2a40d258a6a4d9d4c277d702aeea445081766c",
+      "role": "English general/math/code/science SFT",
+      "license": "CC-BY-4.0",
+      "commercial_use": "permitted with attribution and source review",
+      "quality_notes": "Reasoning on/off modes are useful for consistent thinking-format controls. Preserve English thinking text exactly."
+    },
+    {
+      "repo_id": "ai4bharat/MILU-1.5",
+      "revision": "d8a3cc2b4223989399adef5c2685915099e371a5",
+      "role": "evaluation only",
+      "license": "CC-BY-4.0",
+      "commercial_use": "evaluation permitted with attribution",
+      "quality_notes": "Validation and test partitions exist for all seven targets. Exclude near duplicates from training and report per-language confidence intervals."
+    },
+    {
+      "repo_id": "ai4bharat/indic-gsm8k",
+      "revision": "8578916cab75ed71d6e89ca9ea7a187d27b2346c",
+      "role": "evaluation only; do not use for SFT/self-distillation in the selected evaluation protocol",
+      "license": "Apache-2.0",
+      "commercial_use": "evaluation permitted with notices",
+      "quality_notes": "GSM8K test-derived translations create direct contamination if used for training. Keep out of every training source."
+    }
+  ]
+}

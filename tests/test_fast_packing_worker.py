@@ -252,5 +252,50 @@ class FastPackingTests(unittest.TestCase):
                 self.assertEqual(json.loads(client.objects[(b,k)])['segments'][0]['document_offset'],offset+1)
                 self.assertEqual(fixed['totals']['content_tokens'],1)
 
+    def test_bos_token_contract_in_selected_and_parallel_fixed_shards(self):
+        from production.document_packing import decode_pack
+        contract={'eod':1,'pad':2,'bos':0,'forbidden':[0,1,2,3,4]}
+        def rows(client,report):
+            for shard in report['shards']:
+                self.assertEqual(shard['token_contract'],{'eod':1,'pad':2,'bos':0})
+                b,k=shard['payload']['uri'][5:].split('/',1)
+                payload=np.frombuffer(client.objects[(b,k)],dtype='<u2').reshape(-1,8)
+                b,k=shard['index']['uri'][5:].split('/',1)
+                for inputs,line in zip(payload,client.objects[(b,k)].decode().splitlines()):
+                    descriptor=json.loads(line)
+                    decode_pack(inputs,descriptor,pad=2,eod=1,bos=0)
+                    for segment in descriptor['segments']:
+                        yield (segment['document']['source_text_sha256'],segment['document_offset'],
+                               inputs[segment['start']+1:segment['start']+1+segment['content_tokens']].tolist())
+        with tempfile.TemporaryDirectory()as t:
+            root=Path(t);client,plan=fixture(root)
+            plan|={'source_targets':{'en/source':100,'hi/source':100},'token_contract':contract}
+            def control(ids):
+                for key in [k for k in client.objects if k[1].startswith('converted/progress/')]:
+                    receipt=json.loads(client.objects[key]);receipt['encoder_identity']['control_token_ids']=ids
+                    client.objects[key]=json.dumps(receipt).encode()
+            with patch('production.fast_packing_worker.boto3.Session')as session, \
+                 patch('production.fast_packing_worker.publish',side_effect=publish):
+                session.return_value.client.return_value=client
+                # A contract whose forbidden IDs differ from the encoder's control IDs stops at the first receipt.
+                control([0,1,2,3])
+                with self.assertRaisesRegex(ValueError,'forbidden IDs differ'):
+                    FastWorker(plan|{'output_prefix':'mismatch'},root/'mismatch').run()
+                control([0,1,2,3,4])
+                selected=FastWorker(plan|{'output_prefix':'selected'},root/'selected').run()
+                self.assertEqual(selected['totals']['content_tokens'],200)
+                self.assertEqual(selected['totals']['synthetic_tokens'],len(list(rows(client,selected))))
+                reserve=FastWorker(plan|{'output_prefix':'reserve','reservation_only':True,
+                    'allocation_id':'dense'},root/'reserve').run()
+                outputs=[]
+                for name,parallel in [('serial',False),('parallel',True)]:
+                    report=FastWorker(plan|{'output_prefix':name,'input_ledger':reserve['artifacts']['selected.sqlite'],
+                        'fixed_selection':reserve['artifacts']['protected-records.jsonl'],'fixed_allocation_id':'dense',
+                        'parallel_fragment_preparation':parallel},root/name).run()
+                    self.assertEqual(report['totals']['content_tokens'],200)
+                    outputs.append(sorted(rows(client,report)))
+                self.assertEqual(*outputs)
+                self.assertTrue(all(0 not in tokens for _,_,tokens in outputs[0]))
+
 
 if __name__=='__main__':unittest.main()

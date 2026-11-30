@@ -131,8 +131,15 @@ def main():
         if file_sha(plan[path_key]) != plan[digest_key]:
             raise ValueError('textbook input identity changed: '+path_key)
     classifier = fasttext.load_model(plan['language_model_path'])
-    identity = Native65kTokenizer(plan['tokenizer_path'], expected_sha256=plan['tokenizer_sha256']).identity()
-    encoder = native_batch_pool(plan['tokenizer_path'], plan['tokenizer_sha256'], plan['encoding_threads'])
+    if plan.get('encoder', 'native65k') == 'hf_content':
+        from production.hf_content_encoder import HFContentEncoder
+        encoder = HFContentEncoder(plan['tokenizer_path'], expected_sha256=plan['tokenizer_sha256'])
+        identity = encoder.identity()
+    elif plan.get('encoder', 'native65k') == 'native65k':
+        identity = Native65kTokenizer(plan['tokenizer_path'], expected_sha256=plan['tokenizer_sha256']).identity()
+        encoder = native_batch_pool(plan['tokenizer_path'], plan['tokenizer_sha256'], plan['encoding_threads'])
+    else:
+        raise ValueError('unknown content encoder')
     client = boto3.client('s3', region_name='us-east-1')
     jobs = [json.loads(line) for line in Path(plan['jobs_path']).read_text().splitlines()]
     jobs.sort(key=lambda j: hashlib.sha256((plan['seed']+j['job_id']).encode()).hexdigest())

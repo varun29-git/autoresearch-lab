@@ -1,0 +1,10 @@
+{
+ "embedding_params": 267386880,
+ "non_embedding_params": 2249369600,
+ "forward_flops_per_token_non_embedding": 4498739200,
+ "forward_flops_per_token_lm_head": 534773760,
+ "forward_flops_per_token_total": 5033512960,
+ "backward_flops_per_token_estimate": 10067025920,
+ "kv_bytes_per_token_per_layer": 1024,
+ "kv_bytes_per_token_all_layers": 43008
+}

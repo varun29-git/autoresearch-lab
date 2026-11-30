@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "status": "configured_unrun",
+  "execution_boundary": "CPU preparation only; full-model training requires separately authorized compute",
+  "shared_controls": {
+    "checkpoint": "selected adapted BF16 checkpoint with full SHA-256 manifest required",
+    "tokenizer": "selected reversible tokenizer with full SHA-256 required",
+    "calibration_dataset_manifest_sha256": null,
+    "evaluation_dataset_manifest_sha256": null,
+    "weight_group_size": 128,
+    "activation_precision": "BF16 baseline; INT8 is a separate arm",
+    "embedding_policy": "test BF16 exception and native ternary separately",
+    "output_head_policy": "test BF16 exception and native ternary separately; preserve tying semantics",
+    "normalization_policy": "retain BF16/FP32 arithmetic",
+    "required_metrics": [
+      "weight_relative_frobenius_error",
+      "activation_relative_error_by_layer",
+      "teacher_logit_kl",
+      "per_language_quality",
+      "english_stem_code_general_regression",
+      "serialized_package_bytes",
+      "resident_and_peak_memory",
+      "prefill_and_decode_throughput"
+    ]
+  },
+  "arms": [
+    {
+      "experiment_id": "T0-direct-ternary",
+      "method": "direct",
+      "training_steps": 0,
+      "variants": ["twn_0.7_absmean", "bitnet_absmean_half_threshold"],
+      "teacher": false
+    },
+    {
+      "experiment_id": "T1-calibration-ternary",
+      "method": "activation_aware_calibration",
+      "calibration_sequences": 512,
+      "sequence_length": 2048,
+      "cat_q_reference": {
+        "paper": "https://arxiv.org/abs/2606.26650",
+        "actual_lm_st_sliding_layer_implementation_required": true,
+        "official_training_code_available_at_audit": false
+      },
+      "teacher": "output_reconstruction_only"
+    },
+    {
+      "experiment_id": "T2-qat-ternary",
+      "method": "shadow_weight_ste_qat",
+      "quantization_strength": 1.0,
+      "pilot_tokens": 1000000000,
+      "expansion_tokens": 30000000000,
+      "expansion_requires_pilot_quality_gate": true,
+      "teacher": false
+    },
+    {
+      "experiment_id": "T3-qat-teacher-ternary",
+      "method": "shadow_weight_ste_qat_with_frozen_bf16_teacher",
+      "matched_to": "T2-qat-ternary",
+      "teacher": true,
+      "teacher_logit_kl": true,
+      "ground_truth_loss_retained": true,
+      "intermediate_layer_mse": "separate_single_factor_ablation"
+    }
+  ]
+}

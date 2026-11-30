@@ -69,6 +69,7 @@ class BitNetLlamaConfig:
     value_residual: str = "none"
     local_attention_backend: str = ""
     fused_fp8_producers: bool = False
+    attention_head_dim: int = 0  # 0: dim // n_heads; Spark-X2.6-4B has 16 heads of 256 at width 2560
 
     def __post_init__(self):
         validate_fp8_options(self.fp8_backward, self.fp8_quantizer)
@@ -110,7 +111,9 @@ class BitNetLlamaConfig:
         for name in ("rms_norm_eps", "rope_theta", "residual_init_scale"):
             if not math.isfinite(getattr(self, name)) or getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be finite and positive")
-        if self.dim % self.n_heads or self.n_heads % self.n_kv_heads or self.head_dim % 2:
+        if isinstance(self.attention_head_dim, bool) or not isinstance(self.attention_head_dim, int) or self.attention_head_dim < 0:
+            raise ValueError("attention_head_dim must be a non-negative integer")
+        if (not self.attention_head_dim and self.dim % self.n_heads) or self.n_heads % self.n_kv_heads or self.head_dim % 2:
             raise ValueError("invalid GQA dimensions or odd RoPE head dimension")
         if self.n_layers % self.global_attention_every or self.local_attention_window > self.max_seq_len:
             raise ValueError("require complete local/global cycles and window <= context")
@@ -157,7 +160,7 @@ class BitNetLlamaConfig:
 
     @property
     def head_dim(self):
-        return self.dim // self.n_heads
+        return self.attention_head_dim or self.dim // self.n_heads
 
     @property
     def attention_subln_enabled(self):

@@ -87,6 +87,25 @@ PROFILES = {
         "Same four-GPU launch as world4: microbatch 32, accumulation 4, producers on. "
         "Fit is unmeasured. A finished update widens onto mb32_fused.",
         microbatch=32, world_size=4, fused_fp8_producers=True),
+    "world4_mb64": Profile(
+        "Four-GPU microbatch 64 and accumulation 2. Same 2097152-token update. "
+        "Activations stay saved. If the step does not allocate, keep microbatch 32.",
+        microbatch=64, world_size=4, fused_fp8_producers=True),
+    "world4_mb64_ddp64": Profile(
+        "world4_mb64 with a 64 MiB DDP bucket. Activations stay saved.",
+        microbatch=64, world_size=4, fused_fp8_producers=True, ddp_bucket_cap_mb=64),
+    "world4_mb64_ddp128": Profile(
+        "world4_mb64 with a 128 MiB DDP bucket. Activations stay saved.",
+        microbatch=64, world_size=4, fused_fp8_producers=True, ddp_bucket_cap_mb=128),
+    "world4_ddp64": Profile(
+        "world4 with a 64 MiB DDP bucket. Same model, microbatch, and global batch.",
+        microbatch=32, world_size=4, fused_fp8_producers=True, ddp_bucket_cap_mb=64),
+    "world4_ddp128": Profile(
+        "world4 with a 128 MiB DDP bucket. Same model, microbatch, and global batch.",
+        microbatch=32, world_size=4, fused_fp8_producers=True, ddp_bucket_cap_mb=128),
+    "world4_ck": Profile(
+        "world4 with CK on the local layers. Use it only where those outputs match AITER.",
+        microbatch=32, world_size=4, fused_fp8_producers=True, local_attention="rocm_ck"),
 }
 
 
@@ -164,7 +183,7 @@ def select(manifest, *, profile="balanced", purpose="training", candidate=None):
     per_validation_step = selected.microbatch * selected.world_size
     training.update(validation_batches_per_language=(VALIDATION_SEQUENCES + per_validation_step - 1) //
                     per_validation_step, validation_sequences_per_language=VALIDATION_SEQUENCES,
-                    prefetch_batches=4)
+                    prefetch_batches=4, shard_muon=selected.world_size > 1)
     if purpose == "smoke":
         training.update(checkpoint_interval=10, validation_interval=10,
                         stability_log_interval=1, log_interval=1)

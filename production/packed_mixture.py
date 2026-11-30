@@ -160,7 +160,9 @@ class PackedSequenceReader:
     def sample(self,global_index):
         shard,row=self.mixture.locate(global_index);payload,metadata,offsets=self._load(shard)
         descriptor=json.loads(metadata[int(offsets[row]):int(offsets[row+1])].tobytes())
-        inputs=payload[row].copy();targets,positions,segments=decode_pack(inputs,descriptor)
+        contract=shard.get('token_contract',{})
+        inputs=payload[row].copy();targets,positions,segments=decode_pack(inputs,descriptor,
+            pad=contract.get('pad',3),eod=contract.get('eod',4),bos=contract.get('bos'))
         sources=defaultdict(int)
         for segment in descriptor['segments']:
             if segment['document'].get('kind')=='unlabeled_translation_pair':

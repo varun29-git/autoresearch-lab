@@ -50,6 +50,10 @@ def attention(query, key, value, *, backend, local_window=None,
         # AITER otherwise defaults to RTNA on gfx942. RTNE matches the BF16
         # rounding convention of the PyTorch/FA3 reference more closely.
         kwargs["how_v3_bf16_cvt"] = 0
+        # The pinned forward saves log-sum-exp for backward and asserts it was
+        # requested. The returned attention tensor is unchanged.
+        if any(x.requires_grad for x in (query, key, value)):
+            kwargs["return_lse"] = True
     if document_layout is not None:
         document_layout.validate_for((query.shape[0], query.shape[2]), query.device)
         if query_position_offset or query.shape[2] != key.shape[2]:
@@ -65,13 +69,22 @@ def attention(query, key, value, *, backend, local_window=None,
             cu_seqlens_q=document_layout.cu_seqlens, cu_seqlens_k=document_layout.cu_seqlens,
             max_seqlen_q=document_layout.max_segment_length,
             max_seqlen_k=document_layout.max_segment_length, **kwargs)
-        if not isinstance(result, torch.Tensor) or result.shape != packed[0].shape:
+        result = _attention_tensor(result)
+        if result.shape != packed[0].shape:
             raise RuntimeError("unexpected ROCm variable-length attention result; verify pinned build")
         if full:
             return result.reshape_as(operands[0]).transpose(1, 2)
         output = result.new_zeros((query.shape[0]*query.shape[2], query.shape[1], query.shape[3]))
         return output.index_copy(0, indices, result).reshape_as(operands[0]).transpose(1, 2)
-    result = implementation(backend)(*operands, **kwargs)
-    if not isinstance(result, torch.Tensor) or result.shape != operands[0].shape:
+    result = _attention_tensor(implementation(backend)(*operands, **kwargs))
+    if result.shape != operands[0].shape:
         raise RuntimeError("unexpected ROCm attention API result; verify the pinned build")
     return result.transpose(1, 2)
+
+
+def _attention_tensor(result):
+    if isinstance(result, tuple):
+        result = result[0]
+    if not isinstance(result, torch.Tensor):
+        raise RuntimeError("unexpected ROCm attention API result; verify the pinned build")
+    return result

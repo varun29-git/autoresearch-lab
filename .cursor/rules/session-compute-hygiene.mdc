@@ -1,0 +1,17 @@
+---
+description: Before ending a session, check which paid machines are running and which are idle
+alwaysApply: true
+---
+
+# Session compute hygiene
+
+Before ending a session that launched, used, or discussed cloud instances or the training pods, inventory what is still running. Do this before the closing summary.
+
+Check both places:
+
+- AWS, profile `codex-deploy`, region `us-east-1`: every instance in `pending`, `running`, `stopping`, or `shutting-down`, with name, type, and state.
+- The training cluster: whether the window trainer is alive, and whether any scoring watcher or extra GPU job is still up.
+
+For each machine, say whether a job is actually running or the machine is idle. An idle GPU or CPU instance left over from this work gets stopped before the session ends. Do not stop the training run, and do not delete kept data volumes, unless the user asked for that.
+
+Report the inventory in the close-out: what is running, what is idle, and what was shut down.

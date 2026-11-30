@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "name": "Compact Intelligence handcrafted tokenizer smoke corpus",
+  "provenance": {
+    "origin": "Original text handcrafted specifically for this tokenizer audit on 2026-11-18.",
+    "benchmark_data": false,
+    "external_sources": [],
+    "quality_evaluation": false,
+    "notes": "Small mechanical smoke samples only. No benchmark, translated benchmark, scraped corpus, model output, or human preference data is included."
+  },
+  "samples": [
+    {
+      "id": "en-daily-1",
+      "language": "English",
+      "categories": ["language", "protected"],
+      "text": "The library opens at nine, so I packed a notebook and walked there before breakfast."
+    },
+    {
+      "id": "en-daily-2",
+      "language": "English",
+      "categories": ["language", "protected"],
+      "text": "Rain tapped the window while we repaired the wooden chair and drank warm tea."
+    },
+    {
+      "id": "hi-daily-1",
+      "language": "Hindi",
+      "categories": ["language", "protected"],
+      "text": "मैं सुबह साइकिल से विद्यालय जाता हूँ और रास्ते में पक्षियों की आवाज़ सुनता हूँ।"
+    },
+    {
+      "id": "hi-daily-2",
+      "language": "Hindi",
+      "categories": ["language", "protected"],
+      "text": "आज बाज़ार से ताज़े फल लाए हैं; शाम को परिवार के साथ चाय बनाएँगे।"
+    },
+    {
+      "id": "bn-daily-1",
+      "language": "Bengali",
+      "categories": ["language", "protected"],
+      "text": "আমি আজ নদীর ধারে হাঁটলাম এবং জলের উপর ছোট্ট একটি নৌকা দেখলাম।"
+    },
+    {
+      "id": "bn-daily-2",
+      "language": "Bengali",
+      "categories": ["language", "protected"],
+      "text": "বিকেলে বন্ধুরা এসে গল্প করল, তারপর সবাই মিলে খাবার তৈরি করলাম।"
+    },
+    {
+      "id": "mr-daily-1",
+      "language": "Marathi",
+      "categories": ["language", "protected"],
+      "text": "आज सकाळी मी बागेत फिरलो आणि झाडांवर रंगीबेरंगी फुले पाहिली."
+    },
+    {
+      "id": "mr-daily-2",
+      "language": "Marathi",
+      "categories": ["language", "protected"],
+      "text": "आईने घरी स्वादिष्ट जेवण बनवले; जेवणानंतर आम्ही जुन्या आठवणींबद्दल बोललो."
+    },
+    {
+      "id": "ta-daily-1",
+      "language": "Tamil",
+      "categories": ["language", "protected"],
+      "text": "இன்று காலையில் நான் நூலகத்திற்குச் சென்று ஒரு புதிய புத்தகத்தைப் படித்தேன்."
+    },
+    {
+      "id": "ta-daily-2",
+      "language": "Tamil",
+      "categories": ["language", "protected"],
+      "text": "மாலையில் மழை பெய்தது; ஜன்னல் அருகில் அமர்ந்து சூடான காபி குடித்தேன்."
+    },
+    {
+      "id": "te-daily-1",
+      "language": "Telugu",
+      "categories": ["language", "protected"],
+      "text": "ఈరోజు ఉదయం నేను పార్కులో నడిచాను, ఆ తరువాత స్నేహితుడితో టీ తాగాను."
+    },
+    {
+      "id": "te-daily-2",
+      "language": "Telugu",
+      "categories": ["language", "protected"],
+      "text": "అమ్మ వంటగదిలో కూర తయారుచేస్తుండగా నేను పాత పుస్తకాలను వరుసగా అమర్చాను."
+    },
+    {
+      "id": "kn-daily-1",
+      "language": "Kannada",
+      "categories": ["language", "protected"],
+      "text": "ಇಂದು ಬೆಳಿಗ್ಗೆ ನಾನು ಉದ್ಯಾನದಲ್ಲಿ ನಡೆದೆ, ನಂತರ ಸ್ನೇಹಿತರೊಂದಿಗೆ ಕಾಫಿ ಕುಡಿದೆ."
+    },
+    {
+      "id": "kn-daily-2",
+      "language": "Kannada",
+      "categories": ["language", "protected"],
+      "text": "ಮನೆಯಲ್ಲಿ ಎಲ್ಲರೂ ಒಟ್ಟಾಗಿ ಊಟ ಮಾಡಿದ ನಂತರ ಹಳೆಯ ಫೋಟೋಗಳನ್ನು ನೋಡಿದೆವು."
+    },
+    {
+      "id": "gu-daily-1",
+      "language": "Gujarati",
+      "categories": ["language", "protected"],
+      "text": "આજે સવારે હું બગીચામાં ફર્યો અને પછી મિત્ર સાથે ગરમ ચા પીધી."
+    },
+    {
+      "id": "gu-daily-2",
+      "language": "Gujarati",
+      "categories": ["language", "protected"],
+      "text": "દાદીના ઘરે અમે બધા સાથે ભોજન કર્યું અને રમૂજી વાતો કરી."
+    },
+    {
+      "id": "en-stem-1",
+      "language": "English",
+      "categories": ["language", "stem", "protected"],
+      "text": "Photosynthesis stores energy, mitochondria power cells, and an eigenvalue characterizes a linear transformation."
+    },
+    {
+      "id": "en-stem-2",
+      "language": "English",
+      "categories": ["language", "stem", "protected"],
+      "text": "For the polymer experiment, record pH, viscosity, Avogadro's constant, and the gradient descent learning rate."
+    },
+    {
+      "id": "code-python-1",
+      "language": "English",
+      "categories": ["code", "protected"],
+      "text": "def moving_average(values):\n    if not values:\n        return 0.0\n    return sum(values) / len(values)\n\nprint(moving_average([2.5, 3.5, 4.0]))"
+    },
+    {
+      "id": "code-json-1",
+      "language": "English",
+      "categories": ["code", "protected"],
+      "text": "{\"experiment\": \"tokenizer_smoke\", \"seed\": 17, \"metrics\": [\"bytes\", \"tokens\"], \"enabled\": true}"
+    },
+    {
+      "id": "math-1",
+      "language": "English",
+      "categories": ["math", "stem", "protected"],
+      "text": "For x = 3, evaluate f(x) = ∑_{n=1}^{4} (x² + n) / 2 and verify 7 × 6 = 42, π ≈ 3.14159."
+    },
+    {
+      "id": "math-2",
+      "language": "English",
+      "categories": ["math", "stem", "protected"],
+      "text": "The system Ax = b has det(A) ≠ 0; compute ||x||₂ ≤ ||A⁻¹||₂ ||b||₂, where λ ∈ ℝ."
+    },
+    {
+      "id": "mixed-hi-en-1",
+      "language": "Hindi",
+      "categories": ["mixed_language", "code_switched", "stem", "protected"],
+      "text": "हमारा model temperature को 0.2 पर रखता है और validation के बाद tokenizer audit दोहराता है।"
+    },
+    {
+      "id": "mixed-ta-en-1",
+      "language": "Tamil",
+      "categories": ["mixed_language", "code_switched", "protected"],
+      "text": "இந்த code snippet-ஐ run செய்த பிறகு output மற்றும் error message இரண்டையும் குறிப்பில் எழுதுங்கள்."
+    },
+    {
+      "id": "mixed-bn-en-1",
+      "language": "Bengali",
+      "categories": ["mixed_language", "code_switched", "stem", "protected"],
+      "text": "Partho বলল experiment-এর learning rate কমালে loss curve আরও স্থির হয়েছে।"
+    }
+  ]
+}

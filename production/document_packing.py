@@ -35,31 +35,44 @@ class Fragment:
 
 
 def fragments(tokens, document, *, length=4096, eod=4, document_end=True,
-              offset=0):
+              offset=0, bos=None, forbidden=None):
     """Yield disjoint input spans; no question repetition or scored overlap.
 
     document_end=False is a quota boundary whose unused source suffix remains
     reserved. Its last label is masked rather than leaking the next phase.
+    With ``bos``, every fragment starts with that inserted input (counted as a
+    synthetic token) followed by at most ``length - 1`` content tokens. The
+    next fragment's BOS then scores its first token, so a full non-final
+    fragment has no lookahead label and every content token is scored once.
+    ``forbidden`` replaces the default reserved range with explicit IDs.
     """
     values = np.asarray(tokens)
     if length < 2 or values.ndim != 1 or values.dtype.kind not in "ui":
         raise ValueError("invalid document token array or context length")
     if not len(values) or np.any(values >= 65536):
         raise ValueError("empty document or token outside vocabulary")
-    if np.any(values < 0) or np.any((values >= 3) & (values <= 31)):
+    reserved = ((values >= 3) & (values <= 31) if forbidden is None
+                else np.isin(values, forbidden))
+    if np.any(values < 0) or np.any(reserved):
         raise ValueError("source content contains padding, EOD or reserved IDs")
-    for start in range(0, len(values), length):
-        stop = min(start + length, len(values))
+    window = length if bos is None else length - 1
+    prefix = np.array([] if bos is None else [bos], dtype="<u2")
+    for start in range(0, len(values), window):
+        stop = min(start + window, len(values))
         last = stop == len(values)
         complete = last and document_end
-        data = values[start:stop].astype("<u2", copy=True)
+        data = np.concatenate((prefix, values[start:stop].astype("<u2", copy=False)))
         eod_input = complete and len(data) < length
         if eod_input:
             data = np.concatenate((data, np.array([eod], dtype="<u2")))
-        lookahead = None if eod_input else (
-            int(values[stop]) if not last else eod if complete else None)
+        if eod_input or (not last and bos is not None):
+            lookahead = None
+        elif not last:
+            lookahead = int(values[stop])
+        else:
+            lookahead = eod if complete else None
         yield Fragment(data, document, offset + start, complete, lookahead,
-                       eod_input)
+                       eod_input, len(prefix))
 
 
 def best_fit(items, length=4096, seed=0):
@@ -127,7 +140,7 @@ def encode_pack(items, *, length=4096, pad=3):
     return inputs, descriptor
 
 
-def decode_pack(inputs, descriptor, *, pad=3, eod=4):
+def decode_pack(inputs, descriptor, *, pad=3, eod=4, bos=None):
     """CPU target/position oracle; production must preserve this contract."""
     inputs = np.asarray(inputs)
     targets = np.full(len(inputs), -100, dtype=np.int64)
@@ -148,6 +161,8 @@ def decode_pack(inputs, descriptor, *, pad=3, eod=4):
         if (type(inserted) is not int or inserted < 0
                 or item["content_tokens"] != end-start-int(item["eod_input"])-inserted):
             raise ValueError("segment content and inserted-token counts differ")
+        if bos is not None and (inputs[start] != bos or inserted != 1):
+            raise ValueError("segment does not begin with exactly one BOS")
         synthetic += inserted
         if item['document'].get('kind') == 'unlabeled_translation_pair':
             from production.translation_pairs import validate_components
@@ -196,7 +211,11 @@ def file_sha(path):
 class ShardWriter:
     """Sequential payload plus descriptors; hashes are emitted on close."""
     def __init__(self, directory, name, *, length=4096, audit_stride=1024,
-                 buffer_bytes=1<<20, fast_json=False, write_offsets=False):
+                 buffer_bytes=1<<20, fast_json=False, write_offsets=False,
+                 contract=None):
+        self.contract = dict(contract or {})
+        if set(self.contract) - {"eod", "pad", "bos", "forbidden"}:
+            raise ValueError("unknown token contract field")
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.payload = self.directory / (name + ".uint16")
@@ -218,9 +237,11 @@ class ShardWriter:
         self.source_counts = Counter()
 
     def add(self, items):
-        inputs, descriptor = encode_pack(items, length=self.length)
+        inputs, descriptor = encode_pack(items, length=self.length,
+                                         pad=self.contract.get("pad", 3))
         if self.counts["sequences"] % self.audit_stride == 0:
-            decode_pack(inputs, descriptor)
+            decode_pack(inputs, descriptor, pad=self.contract.get("pad", 3),
+                        eod=self.contract.get("eod", 4), bos=self.contract.get("bos"))
         payload=inputs.tobytes()
         if self.fast_json:
             import orjson
@@ -269,6 +290,9 @@ class ShardWriter:
             "index": {"path": str(self.index), "bytes": self.index.stat().st_size,
                       "sha256": self.meta_hash.hexdigest()},
             "cross_document_mask_required": True, "native_training_accepted": False}
+        if self.contract:
+            result["token_contract"] = {k: self.contract[k] for k in ("eod", "pad", "bos")
+                                        if k in self.contract}
         if not result["synthetic_tokens"]:
             del result["synthetic_tokens"]
         if self.source_counts:

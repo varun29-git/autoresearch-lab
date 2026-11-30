@@ -108,6 +108,8 @@ class Exclusions:
 class Worker:
     def __init__(self, plan, work, profile=None):
         validate_source_fallbacks(plan)
+        if plan.get('token_contract'):
+            raise ValueError('token contracts are implemented by fast_packing_worker only')
         self.plan = plan
         self.work = Path(work)
         self.work.mkdir(parents=True, exist_ok=True)
@@ -482,11 +484,17 @@ class Worker:
                     'shortfall': target, 'reason': 'source_conversion_pending'})
                 self.event('source_pending', leaf=leaf, target=target)
             else:
-                weights = {s: sum(sum(p['token_snapshot']['bytes']//2
-                                 for p in j.get('parts', []) if not p['validation'])
-                                 if j.get('kind') != 'fresh_native_source' else 1 for j in js)
-                           for s, js in selected_groups.items()}
-                quotas = integer_split(target, weights)
+                explicit = self.plan.get('source_stratum_targets', {}).get(leaf)
+                if explicit is not None:
+                    if sum(explicit.values()) != target or any(s not in selected_groups for s in explicit):
+                        raise ValueError('explicit stratum targets must name children of the source and sum to its target')
+                    quotas = {s: explicit.get(s, 0) for s in selected_groups}
+                else:
+                    weights = {s: sum(sum(p['token_snapshot']['bytes']//2
+                                     for p in j.get('parts', []) if not p['validation'])
+                                     if j.get('kind') != 'fresh_native_source' else 1 for j in js)
+                               for s, js in selected_groups.items()}
+                    quotas = integer_split(target, weights)
                 for stratum, quota in sorted(quotas.items()):
                     if quota:
                         all_results.append(self.process_stratum(leaf, stratum,

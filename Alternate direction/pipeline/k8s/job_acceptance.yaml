@@ -1,0 +1,64 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: indic-translate-acceptance
+  namespace: sias
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: translator
+        image: rocm/pytorch:rocm7.14.1_ubuntu24.04_py3.12_pytorch_release_2.12.0
+        resources:
+          requests:
+            amd.com/gpu: "1"
+            cpu: "8"
+            memory: 64Gi
+          limits:
+            amd.com/gpu: "1"
+            cpu: "12"
+            memory: 96Gi
+        env:
+        - name: HF_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: hf-token
+              key: token
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: translation-aws
+              key: access_key_id
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: translation-aws
+              key: secret_access_key
+        - name: AWS_DEFAULT_REGION
+          value: us-east-1
+        - name: PYTHONPATH
+          value: /tmp/vllm_env_rocm
+        - name: VLLM_ROCM_USE_AITER
+          value: "1"
+        - name: ATTENTION_BACKEND
+          value: TRITON_ATTN
+        - name: ENFORCE_EAGER
+          value: "1"
+        command:
+        - bash
+        - -c
+        - |
+          set -e
+          pip uninstall -y flydsl && PYTHONPATH=/tmp/vllm_env_rocm pip uninstall -y flydsl && pip install --quiet datasets accelerate sentencepiece protobuf awscli && pip install vllm==0.20.2 "transformers>=5.12" && pip uninstall -y torchcodec && pip uninstall -y torchcodec && aws s3 cp s3://sias-indic-pipeline/code/vllm_env_rocm.tar.gz /tmp/vllm_env_rocm.tar.gz && mkdir -p /tmp/vllm_env_rocm && tar xzf /tmp/vllm_env_rocm.tar.gz -C /tmp
+          aws s3 cp s3://sias-indic-pipeline/code/pipeline.tar.gz /tmp/pipeline.tar.gz
+          mkdir -p /tmp/work && tar xzf /tmp/pipeline.tar.gz -C /tmp/work
+          aws s3 sync s3://sias-indic-pipeline/data/cascade_indic /tmp/work/cascade_indic
+          python3 /tmp/work/pipeline/translate_worker.py \
+            --data-root /tmp/work/cascade_indic \
+            --outdir /tmp/work/translated \
+            --quant fp8_per_tensor --limit 200
+          python3 /tmp/work/pipeline/validate_outputs.py \
+            --translated-dir /tmp/work/translated
+          aws s3 sync /tmp/work/translated s3://sias-indic-pipeline/output/acceptance

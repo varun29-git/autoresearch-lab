@@ -2,9 +2,16 @@
 __pycache__/
 *.safetensors
 *.bin
+*.gguf
+*.pth
+*.npy
+.venv/
+artifacts/
+data/external/
 
 # Generated evaluation and probe dumps stay on the machine.
 results/**/*.json
 results/**/*.jsonl
 results/**/*.log
 results/**/*.out
+results/**/*.lock

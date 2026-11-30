@@ -1,7 +1,7 @@
 import json
 import time
 
-from production.amd.dashboard import summarize
+from production.amd.dashboard import DECAY_START_TOKENS, _band, summarize
 
 
 def _write(path, rows):
@@ -56,6 +56,10 @@ def test_dashboard_reads_trainer_files_and_flags_a_stale_heartbeat(tmp_path):
     assert report["operations"]["checkpoint_updates"] == 12
     assert report["operations"]["remaining_gpu_hours"] == 5000
     assert report["progress"]["band"].startswith("Warmup")
+    assert DECAY_START_TOKENS == 720_000_284_588
+    assert _band(718_257_104_812, 0) == "Stable, selected schedule"
+    assert _band(DECAY_START_TOKENS, 0) == "Decay, final 10% of scored targets"
+    assert report["plan"]["decay_start_tokens"] == DECAY_START_TOKENS
     assert any("900" in banner for banner in report["banners"])
     by_task = {row["task"]: row for row in report["benchmarks"]}
     assert by_task["mmlu"]["state"] == "scored"

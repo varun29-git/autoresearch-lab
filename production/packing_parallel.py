@@ -28,7 +28,13 @@ class FragmentReference:
     number: int
 
 
-def expand_references(items,length):
+def fragment_options(contract):
+    """fragments() keywords for a plan token contract; empty keeps Terminus IDs."""
+    contract=contract or {}
+    return {k:contract[k] for k in ('eod','bos','forbidden') if k in contract}
+
+
+def expand_references(items,length,contract=None):
     """Read verified local inputs in packing children, avoiding token IPC."""
     maps={};result=[];identity=None;iterator=None;number=-1
     try:
@@ -42,7 +48,8 @@ def expand_references(items,length):
                 if item.start<0 or item.count<=0 or item.start+item.count>len(values):
                     raise ValueError('referenced fragment exceeds verified source payload')
                 iterator=iter(fragments(values[item.start:item.start+item.count],item.document,
-                    length=length,offset=item.offset,document_end=item.document_end))
+                    length=length,offset=item.offset,document_end=item.document_end,
+                    **fragment_options(contract)))
                 identity=current;number=-1
             if item.number<=number:raise ValueError('referenced fragments are out of order')
             try:
@@ -102,12 +109,12 @@ def prepare_records(raw, source_scope=None, skipped_shas=None):
     return rows
 
 
-def pack_chunk(items, length, seed, directory):
+def pack_chunk(items, length, seed, directory, contract=None):
     if any(isinstance(item,FragmentReference)for item in items):
-        items=expand_references(items,length)
+        items=expand_references(items,length,contract)
     packs=best_fit(items,length=length,seed=seed)
     writer=ShardWriter(directory,'chunk-'+uuid.uuid4().hex,length=length,
-        buffer_bytes=64<<20,fast_json=True)
+        buffer_bytes=64<<20,fast_json=True,contract=contract)
     names=['content_tokens','valid_targets','used_slots','padding_slots','synthetic_tokens']
     prefixes=np.zeros((len(packs)+1,len(names)),dtype=np.int64)
     offsets=np.zeros(len(packs)+1,dtype=np.int64)

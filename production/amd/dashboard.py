@@ -19,11 +19,13 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 
-# Selected balanced schedule. Captions say so. These are not measured rates.
+# Selected schedule on the packed trainer's scored-target clock. Decay is the
+# final 10% of dense scored targets, rounded up to a 4096-token boundary.
 GLOBAL_BATCH = 2_097_152
 WARMUP_TOKENS = 1_006_632_960
-DECAY_START_TOKENS = 718_257_104_812
 DENSE_SCORED = 800_000_317_356
+DECAY_TOKENS = ((DENSE_SCORED + 10 * 4096 - 1) // (10 * 4096)) * 4096
+DECAY_START_TOKENS = DENSE_SCORED - DECAY_TOKENS
 QAT_SCORED = 199_999_999_453
 HEARTBEAT_STALE_SECONDS = 900
 DISK_FLOOR_BYTES = 32 * 1024**3
@@ -438,7 +440,7 @@ def _band(tokens, strength):
     if tokens >= DENSE_SCORED:
         return "Dense scored budget reached"
     if tokens >= DECAY_START_TOKENS:
-        return "Decay, final 10% of dense slots"
+        return "Decay, final 10% of scored targets"
     return "Stable, selected schedule"
 
 
@@ -554,8 +556,8 @@ def summarize(run, supervision=None, now=None):
         "series": series,
         "series_caption": "Source: events.jsonl. Loss and data wait are the logged update, not a 12-update average. Rate covers the time since the previous log.",
         "plan": {"global_batch": GLOBAL_BATCH, "warmup_tokens": WARMUP_TOKENS,
-                 "decay_start_tokens": DECAY_START_TOKENS, "dense_scored": DENSE_SCORED,
-                 "qat_scored": QAT_SCORED, "warmup_updates": WARMUP_TOKENS // GLOBAL_BATCH},
+                 "decay_tokens": DECAY_TOKENS, "decay_start_tokens": DECAY_START_TOKENS,
+                 "dense_scored": DENSE_SCORED, "qat_scored": QAT_SCORED},
         "validations": validations[-40:],
         "benchmarks": _benchmark_rows(validations[-1]["benchmarks"] if validations else {}),
         "stability": stability,

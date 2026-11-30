@@ -117,13 +117,14 @@ class NativeCorpusTests(unittest.TestCase):
 
     def run_case(self, *, duplicate=False, bad_offset=False, bad_reference=False, nul=False,
                  missing_field=False, uid_only=False, duplicate_raw_uid=False, resume=False, corrupt=False,
-                 force_disk=False):
+                 force_disk=False, empty_doc=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); client = MemoryS3(); base = ROOT / "tokenizer/tokenizer-65k.json"
             payload, _ = build_candidate(base); candidate = root / "candidate.json"; candidate.write_bytes(payload)
             tok = Frozen65kTokenizer(base)
             texts = ["नमस्ते ऋ", "def f():\n    return 1", "ಕನ್ನಡ ಠ"]
             if nul: texts[0] += "\x00"
+            if empty_doc: texts.append("")
             values = [{"text": text, "uuid": "row" + str(i), "source_uuid": "family" + str(i)} for i, text in enumerate(texts)]
             if duplicate_raw_uid: values[2]["source_uuid"] = "family0"
             raw = root / "source.parquet"; pq.write_table(pa.Table.from_pylist(values), raw)
@@ -132,7 +133,8 @@ class NativeCorpusTests(unittest.TestCase):
                 head = client.head_object("test", key)
                 return {"etag": head["ETag"], "bytes": head["ContentLength"]}
             parts = []
-            for part_id, (selected, validation) in enumerate([([0] if duplicate_raw_uid else [0, 2], False), ([0] if duplicate else [1], True)]):
+            first = [0] if duplicate_raw_uid else [0, 3, 2] if empty_doc else [0, 2]
+            for part_id, (selected, validation) in enumerate([(first, False), ([0] if duplicate else [1], True)]):
                 records = []; data = b""; anchors = {}
                 for row in selected:
                     ids = tok.encode(texts[row]); uid = ("family" if uid_only else "row") + str(row)
@@ -193,6 +195,11 @@ class NativeCorpusTests(unittest.TestCase):
 
     def test_reject_bad_index(self):
         self.assertIn("offsets", self.run_case(bad_offset=True)["error"])
+
+    def test_skip_empty_source_document(self):
+        result = self.run_case(empty_doc=True)
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual(result["outputs"][0]["documents"], 2)
 
     def test_reject_reference_disagreement(self):
         self.assertIn("Python reference", self.run_case(bad_reference=True)["error"])
