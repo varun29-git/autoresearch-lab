@@ -244,6 +244,16 @@ separate `model-overnight-final.pt` alias, preserving any previous regular
 artifacts remain outside Git. Starting this entry point requires campaign
 authorization; preparing its artifacts does not authorize a paid launch.
 
+The STEM arithmetic extension is built by `arithmetic_curriculum.py`: three
+levels of native-language addition, multiplication and multiply-then-subtract
+questions with exact integer golds and program-generated numeric worked steps.
+Extra artifacts are hash-bound and structurally audited before being added to
+training. Their initial sampling share is bounded and decreases with elapsed
+time; they never enter the original-domain heldout selection set. The revised
+heldout loader preserves quarantine exclusions and can keep legacy monitoring
+families out of its final reserved fold. This supplies arithmetic foundations;
+improvement on the original math problems must still be measured separately.
+
 Print the revised teacher configuration:
 
 ```bash

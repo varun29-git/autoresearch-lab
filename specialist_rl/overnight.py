@@ -117,23 +117,46 @@ def install(config, policy_hash):
 
         def load(self, train_paths, heldout_paths):
             super().load(train_paths, heldout_paths)
+            for path in config.get('extra_training_artifacts',[]):
+                from specialist_rl.validate import audit_rows
+                extra=[json.loads(line) for line in Path(path).open()]
+                if not audit_rows(extra)['structural_ready']:
+                    raise ValueError('extra curriculum artifact failed structural validation')
+                held_ids={json.loads(s)['id'].removesuffix('/off') for s in Path(heldout_paths).open()}
+                for row in extra:
+                    if row['split']!='train' or row['pool']!='math' or row['id'].removesuffix('/off') in held_ids:
+                        raise ValueError('unsafe extra curriculum row')
+                    self.pools[f"{row['pool']}/{row['mode']}"].append(row)
             self.by_id = {r['id']: r for rows in self.pools.values() for r in rows}
             self.cells = defaultdict(list)
             for row in self.by_id.values():
                 self.cells[row['pool'], row.get('mode', 'off'), row['lang']].append(row)
             # Reserve a disjoint part of heldout for the once-only final evaluation.
-            from specialist_rl.training import evaluation_subset
+            from specialist_rl.training import evaluation_subset, exclusion_ids, row_selected
+            excluded=exclusion_ids(self.a.exclude)
+            keep_lang=base.language_filter(self.a.langs)
+            legacy_families=set()
+            def family_of(row):
+                return row.get('parent_id') or row['id'].removesuffix('/off').removesuffix('/low').removesuffix('/high')
+            if config.get('legacy_monitor_artifact'):
+                legacy=defaultdict(list)
+                for line in Path(config['legacy_monitor_artifact']).open():
+                    row=json.loads(line)
+                    if row_selected(row,self.a.mix,keep_lang,excluded):legacy[row['pool']].append(row)
+                for rows in legacy.values():
+                    rows.sort(key=lambda r:hashlib.sha256(r['id'].encode()).digest())
+                    legacy_families.update(family_of(row) for row in evaluation_subset(rows,self.a.modes,48))
             eligible = defaultdict(list)
             for line in Path(heldout_paths).open():
                 row = json.loads(line)
-                if row['pool'] in self.a.mix and row['lang'] != 'en' and row.get('mode', 'off') in self.a.modes:
+                if row_selected(row,self.a.mix,keep_lang,excluded) and row.get('mode', 'off') in self.a.modes:
                     eligible[row['pool']].append(row)
             self.final_heldout = {}
             for pool, rows in eligible.items():
                 # Related modes and grounded/QA siblings stay in the same fold.
                 def final(row):
-                    family = row.get('parent_id') or row['id'].removesuffix('/off').removesuffix('/low').removesuffix('/high')
-                    return int(hashlib.sha256(family.encode()).hexdigest()[:8], 16) % 4 == 0
+                    family=family_of(row)
+                    return family not in legacy_families and int(hashlib.sha256(family.encode()).hexdigest()[:8], 16) % 4 == 0
                 monitor = sorted((r for r in rows if not final(r)), key=lambda r: hashlib.sha256(r['id'].encode()).digest())
                 self.heldout[pool] = evaluation_subset(monitor, self.a.modes, self.a.eval_per_pool)
                 self.final_heldout[pool] = [r for r in rows if final(r)]
@@ -167,6 +190,11 @@ def install(config, policy_hash):
             rows = [r for r in self.cells[pool, mode, lang] if r['id'] not in excluded]
             if not rows:
                 rows = self.cells[pool, mode, lang]
+            arithmetic=[r for r in rows if r.get('source')=='verified_arithmetic_v1']
+            original=[r for r in rows if r.get('source')!='verified_arithmetic_v1']
+            if arithmetic and rng.random()<(.4 if hours<2 else .2 if hours<6 else .1):
+                return rng.choice(arithmetic)
+            rows=original or rows
             stats = self.state['curriculum']
             partial = [r for r in rows if 0 < stats.get(r['id'], {}).get('successes', 0) < stats[r['id']]['samples']
                        and stats[r['id']].get('draws', 0) < 12]
@@ -242,6 +270,8 @@ def install(config, policy_hash):
                 if group_quality(candidate[3],candidate[4]) > group_quality(current[3],current[4]):
                     groups[index] = candidate
             sequences, metrics = [], defaultdict(lambda: defaultdict(float))
+            selected_ids={group[0]['id'] for group in groups}
+            for record in records:record['selected']=record['id'] in selected_ids
             for item, results, texts, rewards, facts in groups:
                 natural = facts[:self.a.group]; m = metrics[item['pool']]
                 m['groups']+=1;m['rollouts']+=len(natural);m['reward']+=sum(rewards[:self.a.group])

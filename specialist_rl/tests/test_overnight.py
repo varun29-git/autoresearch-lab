@@ -10,6 +10,15 @@ from specialist_rl.overnight_data import grounded_rows, reference_text
 
 
 class OvernightPolicyTests(unittest.TestCase):
+    def test_arithmetic_curriculum_has_exact_unique_worked_solutions(self):
+        from specialist_rl.arithmetic_curriculum import problems
+        rows=list(problems(20))
+        self.assertEqual(len(rows),60)
+        self.assertEqual(len({row[:4] for row in rows}),60)
+        for level,a,b,c,gold,steps in rows:
+            self.assertEqual(gold,a+b if level==1 else a*b-c)
+            self.assertEqual(arithmetic_contradictions(steps+'\n</think>answer'),0)
+
     def item(self, fmt='plain', mode='off'):
         return {'mode':mode,'answer_format':fmt,'verified_answers':['१६८३']}
 

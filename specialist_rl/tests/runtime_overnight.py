@@ -11,6 +11,30 @@ import torch
 
 
 class ReplayAutogradTests(unittest.TestCase):
+    def test_heldout_preserves_quarantine_and_excludes_legacy_monitor_families(self):
+        import hashlib,json
+        from specialist_rl.overnight import install
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            rows=[{'id':f'held-{i}','pool':'math','lang':'hi','mode':'off'} for i in range(100)]
+            finalists=[r for r in rows if int(hashlib.sha256(r['id'].encode()).hexdigest()[:8],16)%4==0]
+            bad,legacy=finalists[:2]
+            train=root/'train.jsonl';held=root/'heldout.jsonl';exclude=root/'exclude.jsonl'
+            train.write_text(json.dumps({'id':'train','pool':'math','lang':'hi','mode':'off'})+'\n')
+            held.write_text(''.join(json.dumps(r)+'\n' for r in rows))
+            exclude.write_text(json.dumps(bad)+'\n')
+            historical=root/'legacy.jsonl';historical.write_text(json.dumps(legacy)+'\n')
+            replay=root/'replay.jsonl';replay.write_text(json.dumps({'id':'train','pool':'math'})+'\n')
+            cls=install({'replay_weight':.1,'role':'stem','replay_files':[str(replay)],
+                         'required_replay_pools':['math'],'legacy_monitor_artifact':str(historical)},'test-policy')
+            run=object.__new__(cls)
+            run.a=SimpleNamespace(langs='!en',modes={'off':1.},mix={'math':1.},exclude=str(exclude),seed='test',eval_per_pool=20)
+            run.load(str(train),str(held))
+            monitor={r['id'] for r in run.heldout['math']};final={r['id'] for r in run.final_heldout['math']}
+            self.assertNotIn(bad['id'],monitor|final)
+            self.assertNotIn(legacy['id'],final)
+            self.assertFalse(monitor&final)
+
     def test_final_alias_preserves_existing_regular_final_checkpoint(self):
         from specialist_rl.overnight import install
         from spark_cpt import rl_train
