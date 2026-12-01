@@ -19,7 +19,7 @@ class PatchedRuntimeTests(unittest.TestCase):
             ({"check": "chrf", "gold": "नमस्ते", "mode": "off"}, "नमस्ते"),
             ({"check": "tool_calls", "gold": [], "tools": [], "mode": "off"}, ""),
             ({"check": "ifeval_g", "gold": {"instruction_id_list": ["detectable_format:title"], "kwargs": [{}]},
-              "user": "Write an answer.", "mode": "off"}, ""),
+              "user": "Write an answer.", "lang": "en", "mode": "off"}, ""),
             ({"check": "short_answer", "source": "indic_squad", "gold": {"answers": ["१६८३"]},
               "mode": "off"}, "1683"),
         ]

@@ -51,6 +51,8 @@ Tonight's policy is **`online_zero_variance`**. The trainer samples G rollouts p
 - `routes.py`: revised teacher routes, exact OPD shares, and absolute release gates.
 - `scoring.py`: corrected production scoring with a captured, nonrecursive Spark fallback.
 - `training.py`: verified runtime integration, stratified evaluation, resume checks, and best-final safeguards.
+- `checkpoint_io.py`: shared-volume write serialization, explicit free-space reserves, and retention after successful commit.
+- `learning_metrics.py`: per-prompt outcome variation, all-wrong/mixed-success groups, and penalty-only learning diagnostics.
 - `launch_train.py`, `launch_score.py`, `launch_opd.py`: launch wrappers.
 - `tests/`: standard-library CPU regression tests plus alternate-environment runtime integration.
 
@@ -178,6 +180,27 @@ PY
 For the hardware gate, use a separate smoke output and append `--max-steps 1 --eval-per-pool 4 --eval-every 1 --checkpoint-every 1`. Then append `--resume --max-steps 2` for the second invocation. This verifies strict checkpoint loading, a real train step, evaluation, checkpoint writing, and resume before the full run. The full teacher specs use all eligible held-out rows (`eval_per_pool=0`) and evaluate/checkpoint every 50 steps. Resume preserves the complete semantic training configuration; only operational time/eval/checkpoint cadence settings may change.
 
 `launch_score` retains the existing `rl_score` arguments and can score unfinalized candidates. `launch_opd` retains the existing OPD arguments and strict teacher/bucket validation; OPD is not part of tonight's specialist-launch verification.
+
+All specialist checkpoint/model saves acquire a shared filesystem lock. The
+default is `<output-parent>/.checkpoint.lock`; set `CI1_CHECKPOINT_LOCK` to the
+same absolute path for every writer sharing a volume, including jobs in
+different containers. `CI1_CHECKPOINT_RESERVE_BYTES` is the operator's required
+free-space floor (default zero); `CI1_CHECKPOINT_BUFFER_BYTES` adds safety
+headroom (default 8 GiB). The writer counts unique tensor storages and allows
+2% plus 64 MiB for serialization overhead before admitting a temporary file.
+Old resume checkpoints are pruned under the lock only after the new atomic
+save succeeds. Insufficient space raises an error while retaining the previous
+checkpoint. This protects participating writers; unrelated volume users still
+require monitoring. Admission receipts live beside the lock in a JSONL file.
+
+Each RL update adds `learning_signal` counters to pool metrics and appends
+per-prompt counts to `<output>/learning-groups.jsonl`. These distinguish mixed
+scorer-success groups, continuous outcome-score variation, all-wrong groups,
+forced-only successes and penalty-only variation. Partial chrF/F1 differences
+are outcome signal even when every sample falls below the binary correctness
+threshold. Instruction counts inherit the instruction scorer's limitations;
+these counters do not certify semantic relevance or reasoning truth. They do
+not change sampling, rewards, gradients or checkpoint selection.
 
 Print the revised teacher configuration:
 

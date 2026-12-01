@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 from specialist_rl.scoring import correctness, judged, score_group
+from specialist_rl.learning_metrics import GROUP_TRACE, group_record, summarize_groups
 
 
 def _summarize(records):
@@ -71,7 +72,28 @@ def install():
 
     patched_correctness._specialist_fallback = original_correctness
 
-    class SpecialistRun(rl_train.Run):
+    original_run = getattr(rl_train.Run, "_specialist_original_run", rl_train.Run)
+
+    class SpecialistRun(original_run):
+        _specialist_original_run = original_run
+
+        def step(self):
+            import json
+            records = []
+            token = GROUP_TRACE.set((records, self.a.group))
+            try:
+                metrics, updates, timing, generated = super().step()
+            finally:
+                GROUP_TRACE.reset(token)
+            gathered = [row for rows in self.dist.gather_objects(records) for row in rows]
+            for pool, diagnostics in summarize_groups(gathered).items():
+                metrics[pool]["learning_signal"] = diagnostics
+            if self.dist.rank == 0:
+                with (self.out / "learning-groups.jsonl").open("a") as handle:
+                    for row in gathered:
+                        handle.write(json.dumps(dict(row, step=self.state["step"])) + "\n")
+            return metrics, updates, timing, generated
+
         def load(self, train_paths, heldout_paths):
             import hashlib
             import json
@@ -149,7 +171,11 @@ def install():
             report["_looped"] = round(sum(report[pool]["looped"] * report[pool]["n"] for pool in pools) / n_all, 4)
             return report
 
-    class SpecialistOPDRun(opd_train.OPDRun, SpecialistRun):
+    original_opd_run = getattr(opd_train.OPDRun, "_specialist_original_opd_run", opd_train.OPDRun)
+
+    class SpecialistOPDRun(original_opd_run, SpecialistRun):
+        _specialist_original_opd_run = original_opd_run
+
         def load(self, train_paths, heldout_paths):
             super().load(train_paths, heldout_paths)
             expected = set(self.a.mix)
@@ -177,7 +203,7 @@ def install():
             teachers[name] = (model, teacher.get("rows"))
         return teachers
 
-    original_save = rl_train.save
+    original_save = getattr(rl_train.save, "_specialist_original_save", rl_train.save)
 
     def best_final_save(path, payload):
         path = Path(path)
@@ -187,11 +213,22 @@ def install():
             selected = torch.load(best, map_location="cpu", weights_only=False)
             payload = dict(payload, model=selected["model"], state=selected["state"],
                            eval=selected.get("eval"), stopping_state=payload.get("state"))
-        return original_save(path, payload)
+        from specialist_rl.checkpoint_io import protected_save
+        return protected_save(original_save, path, payload)
+
+    best_final_save._specialist_original_save = original_save
+
+    def traced_score_group(item, texts, results, scores=None):
+        output, facts = score_group(item, texts, results, scores)
+        trace = GROUP_TRACE.get()
+        if trace is not None:
+            records, group = trace
+            records.append(group_record(item, output, facts, group))
+        return output, facts
 
     rl_train.Run = SpecialistRun
     rl_train.correctness = patched_correctness
-    rl_train.score_group = score_group
+    rl_train.score_group = traced_score_group
     rl_train.save = best_final_save
     rl_score.judged = judged
     opd_train.OPDRun = SpecialistOPDRun
