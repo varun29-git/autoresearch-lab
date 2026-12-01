@@ -1,0 +1,24 @@
+{
+  "max_model_len": 16384,
+  "gpu_memory_utilization": 0.94,
+  "max_num_seqs": 512,
+  "max_num_batched_tokens": 16384,
+  "enforce_eager": false,
+  "enable_prefix_caching": true,
+  "enable_chunked_prefill": true,
+  "generation_config": "vllm",
+  "async_scheduling": true,
+  "seed": 0,
+  "kv_cache_dtype": "auto",
+  "attention_backend": null,
+  "speculative_config": null,
+  "quantization": null,
+  "compilation_config": {
+    "mode": 3,
+    "cudagraph_capture_sizes": [1, 2, 4, 8, 16, 32, 64, 96, 128, 160, 192, 256, 320, 384, 448, 512],
+    "inductor_compile_config": {
+      "combo_kernels": true,
+      "benchmark_combo_kernel": true
+    }
+  }
+}

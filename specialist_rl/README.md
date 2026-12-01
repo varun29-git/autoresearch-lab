@@ -56,17 +56,17 @@ Tonight's policy is **`online_zero_variance`**. The trainer samples G rollouts p
 
 ## Test
 
+Run the complete suite, including the Torch runtime integration, with the existing alternate environment:
+
 ```bash
-python3 -m unittest discover -s specialist_rl/tests -v
-"Alternate direction/.venv/bin/python" -m unittest specialist_rl.tests.runtime_integration -v
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=specialist_rl/.deps \
+"Alternate direction/.venv/bin/python" -m unittest discover -s specialist_rl/tests -v
 ```
 
-The discovery suite requires only the standard library; the runtime integration uses the existing alternate environment. The real rebuild uses that environment plus the isolated dependency directory:
+The real rebuild additionally requires the isolated dependency directory. If it was removed by the disk-constrained cleanup, restore it before rebuilding:
 
 ```bash
 "Alternate direction/.venv/bin/python" -m pip install --target specialist_rl/.deps 'pyarrow>=15,<27'
-export PYTHONDONTWRITEBYTECODE=1
-export PYTHONPATH=specialist_rl/.deps
 ```
 
 ## Rebuild the real candidates
@@ -193,11 +193,11 @@ The current full source evidence contains 9,649 science answers and 19,819 Indic
 
 ## Current status
 
-The real candidate contains **140,329 train rows and 1,751 held-out rows** (142,080 total), with zero structural errors. Romanized annotation completed with zero matches, leaving the prompt bytes unchanged. Whole-file and recorded row hashes were verified before preparation.
+The real candidate contains **140,329 train rows and 1,751 held-out rows** (142,080 total), with zero structural errors. Its modes are **45,879 high / 37,917 low / 56,533 off**. Romanized annotation completed with zero detected `romanized_user` rows, leaving the prompt bytes unchanged. Whole-file and recorded row hashes were verified before preparation.
 
-All **136 standard-library tests and two alternate-environment runtime integration tests pass**. The runtime tests cover the former reward-recursion bug, repeated patch installation, preflight ordering, command forwarding, and base/off exclusion semantics. Relocation, wrong-tokenizer, stale-hash, malformed-rate, empty-selection, and unsafe-resume cases fail closed.
+All **140 tests pass** with the alternate-environment discovery command above, including the Torch runtime integration. The runtime tests cover the former reward-recursion bug, repeated patch installation, preflight ordering, command forwarding, and base/off exclusion semantics. Relocation, wrong-tokenizer, stale-hash, malformed-rate, empty-selection, and unsafe-resume cases fail closed.
 
-`outputs/indic-teachers-launch.json` is **training-data ready** under `online_zero_variance`; `release_ready` is false. The verified teacher plan is `outputs/indic-teachers-plan.json`:
+`outputs/indic-teachers-launch.json` is **training-data ready** under `online_zero_variance`; `release_ready` is false. Offline pass-rate filtering was not run, and no offline difficulty measurements are claimed. The verified teacher plan is `outputs/indic-teachers-plan.json`:
 
 | Teacher | Train rows | Held-out rows | Maximum train prompt + cap |
 |---|---:|---:|---:|
@@ -206,5 +206,7 @@ All **136 standard-library tests and two alternate-environment runtime integrati
 | Indic Agent 4B | 4,371 | 151 | 6,132 tokens |
 
 All three complete command shapes pass CPU preflight against the real artifacts. The remaining launch-time gates are to supply the verified original checkpoints/model directories and run the intended-GPU one-step/train/resume smoke test. Small per-language/mode evaluation cells remain diagnostic only; they cannot establish production release quality.
+
+The customer/tool rows provide static next-action supervision and rewards. A deterministic executable backend, verified multiturn rollouts, and task-success training are not implemented in this handoff; the Indic Agent must not be described as having completed agentic RL.
 
 No specialist training, additional GPU scoring, paid teacher generation, cloud launch, 32k interruption, or benchmark-instance modification was performed. The local disk is nearly full; do not create another full candidate unnecessarily. Restore the reproducible benchmark/native-IF copies and `.deps` before a full rebuild, not for `prepare`, `audit`, or teacher command generation.

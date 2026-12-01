@@ -124,13 +124,19 @@ def task_text(user, constraint_text):
     return user
 
 
+def benchmark_prompts(path):
+    if str(path).endswith(".parquet"):
+        import pyarrow.parquet as pq
+        return [row["prompt"] for row in pq.read_table(path, columns=["prompt"]).to_pylist()]
+    return [json.loads(line)["prompt"] for line in open(path) if line.strip()]
+
+
 def benchmark_grams(ifeval_path, ifbench_path):
-    import pyarrow.parquet as pq
     banned = set()
-    for line in open(ifeval_path):
-        banned.update(hash(g) for g in grams(json.loads(line)["prompt"]))
-    for row in pq.read_table(ifbench_path, columns=["prompt"]).to_pylist():
-        banned.update(hash(g) for g in grams(row["prompt"]))
+    for prompt in benchmark_prompts(ifeval_path):
+        banned.update(hash(g) for g in grams(prompt))
+    for prompt in benchmark_prompts(ifbench_path):
+        banned.update(hash(g) for g in grams(prompt))
     return banned
 
 

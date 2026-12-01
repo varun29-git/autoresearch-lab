@@ -1,0 +1,290 @@
+{
+  "run_id": "trun_b2ed6650f0164e45ad3a56e3937eaf5e",
+  "interaction_id": "trun_b2ed6650f0164e45ad3a56e3937eaf5e",
+  "result_url": "https://platform.parallel.ai/play/deep-research/trun_b2ed6650f0164e45ad3a56e3937eaf5e",
+  "status": "completed",
+  "output": {
+    "basis": [
+      {
+        "field": "answer",
+        "reasoning": "Assessment reasoning: The user provided a highly detailed, multi-part follow-up that asks for concrete engineering paths, specific kernel names, flags, and code changes to achieve 80k tokens/s per GPU for a very particular MI300X training step. The supplied field_answer attempts to give a verdict and a ranked implementation list with some concrete ideas (e.g., micro_tk dispatch, fused epilogue possibilities, attention backends, etc.), but it does not reliably provide the exact, verifiable items requested in the follow-up (exact file paths, flag names, kernel names, version/date references, and a precise, validated measurement plan for each change). The excerpts do contain relevant hints (e.g., HIPKITTENS_GEMM toggles, NVTE vars for GEMM backends, AITER/CK fusion references, and FP8 scaling), which can support parts of the argument, but they do not fully prove the specific configurations or guarantees claimed in the field_answer. Therefore: - Completeness: false (the field_answer does not fully deliver the explicit, checkable guidance and measurable targets the user asked for). - Supported by excerpts: true (the answer references and is generally consistent with the excerpts; however, it is not wholly substantiated for all precise claims).",
+        "citations": [
+          {
+            "url": "https://github.com/ROCm/TransformerEngine",
+            "excerpts": [
+              "Blockwise FP8 GEMM support on ROCm (gfx942 and gfx950)",
+              "Blockwise FP8 GEMM is supported on gfx942 and gfx950 GPUs through the HipKittens backend and is enabled by default.",
+              "It supports 1Dx2D and 1Dx1D scaling, e4m3/e5m2 inputs in any combination except e5m2 x e5m2, bf16/fp32/fp16 output, and bias/beta/DGELU epilogues.",
+              "The K and N dimensions must be multiples of 16.",
+              "The backend shares the existing USE\\_HIPKITTENS\\_GEMM build option with MXFP8:",
+              "OFF - disable the HipKittens blockwise FP8 and MXFP8 GEMM backend;",
+              "ON - enable the HipKittens GEMM backend (default).",
+              "On gfx950 there are two blockwise FP8 GEMM kernels, selected at runtime by the NVTE\\_FP8\\_BLOCK\\_SCALING\\_FP32\\_SCALES environment variable, which also controls the scale produced by the Float8BlockScaling recipe:",
+              "0 - cast the incoming FP32 scales to E8M0 (power-of-2) and compute the GEMM with those scales (default);",
+              "1 - compute the GEMM with the FP32 scales directly.",
+              "Activation, cast, fused softmax, layernorm, rmsnorm, transpose, fused rope, fp8 recipe, HipRTC: fully supported",
+              "ROCm TE supports flash-attention v3 fwd/bwd kernels on gfx942 and gfx950 using AITER backend.",
+              "To select the GEMM backend, use NVTE\\_ROCM\\_USE\\_HIPBLASLT\\_MXFP4 environment variable which can take the following values: \\* 0 - use the AITER a4w4 backend (default); \\* 1 - use the hipBLASLt MXFP4 GEMM backend.",
+              "Only used if input has padding.",
+              "AITER FA v3 Kernels"
+            ],
+            "title": "GitHub - ROCm/TransformerEngine \u00b7 GitHub"
+          },
+          {
+            "url": "https://github.com/ROCm/aiter",
+            "excerpts": [
+              "**[2026/04]** [AITER v0.1.12.post1 Released](https://github.com/ROCm/aiter/releases/tag/v0.1.12.post1) \u2014 patch on v0.1.12 with GEMM and scale masking accuracy fixes; v0.1.12 highlights include blockwise sparse Sage Attention, fused gated RMSNorm+group quantization, etc., plus MI355X tuned configs for Kimi-K2.5 and DeepSeek-V3"
+            ],
+            "title": "GitHub - ROCm/aiter: AI Tensor Engine for ROCm \u00b7 GitHub"
+          },
+          {
+            "url": "https://docs.nvidia.com/deeplearning/transformer-engine/user-guide/features/low_precision_training/fp8_blockwise_scaling/fp8_blockwise_scaling.html",
+            "excerpts": [
+              "FP8 Blockwise Scaling recipe is inspired by the quantization scheme used to train the [DeepSeek-v3 model](https://arxiv.org/abs/2412.19437) \u2013 the first open-source large-scale LLM trained entirely in FP8 precision.",
+              "Unlike the previous recipes, it assigns a dedicated scaling factor to each block of elements.",
+              "`x_fp8` is the FP8 value (E4M3 or E5M2),",
+              "`s_block` is a local **FP32** scaling factor shared by a block of elements.",
+              "Unlike FP8 Current/Delayed Scaling, E4M3 is used by default for both forward and backward passes.",
+              "Rowwise and columnwise blocks cover different sets of elements, so their scaling factors differ.",
+              "Both versions must be quantized separately from the high-precision source.",
+              "Warning",
+              "`Float8BlockScaling` is **currently not supported** in JAX.",
+              "FP8 Blockwise Scaling \uf0c1",
+              "Data Format \uf0c1",
+              "The representation of an FP8 tensor element `x` in blockwise precision is given by:",
+              "``` x = x_fp8 * s_block ```",
+              "where",
+              "_Figure 1.",
+              "**FP8 format**"
+            ],
+            "title": "FP8 Blockwise Scaling \u2014 Transformer Engine 2.17.0 documentation"
+          },
+          {
+            "url": "https://rocm.blogs.amd.com/ecosystems-and-partners/zyphra/README.html",
+            "excerpts": [
+              "For instance, the ROCm port of Flash Attention v2 has a highly optimized implementation of the forward",
+              "Therefore, we have been working over the last few months to write and optimize the component backwards kernels that are necessary for our hybrid models (Mamba2 and Flash Attention v2).",
+              "The result of this optimization work is that we achieved speedups of 1%, 2%, and 4% for sequence lengths of 2k, 4k, and 8k, respectively for the FA2 backward kernel on MI300X compared to the H100.",
+              "Many AMD kernels support inference but may lack optimized backward passes needed for training.",
+              "Cache thrashing, data movement cost, and SM utilization are all significantly improved compared to the initial MI300X port baseline during the attention backward pass when investigated via the ROCm profiling suite.",
+              "With our attention backwards kernel in-hand, attention-based models such as dense/MoE transformers are trainable efficiently on MI300X hardware and can achieve high MFU."
+            ],
+            "title": "Training Transformers and Hybrid models on AMD Instinct MI300X Accelerators"
+          },
+          {
+            "url": "https://midiareshadi.github.io/blog/attn-dsl-bench",
+            "excerpts": [
+              "Attention forward-pass throughput vs sequence length on MI300X, faceted by head dimension",
+              "Three implementations, five sequence lengths, two head dimensions.",
+              "AITER leads at every cell; SDPA tracks the Triton baseline closely.",
+              "published AITER baseline, which uses the same forward-attention kernel at a standard reference shape (B=16, H=16, N=16384, D=64, causal, BF16).",
+              "The function we benchmark is `aiter.flash_attn_func` , a hand-tuned FlashAttention-2 forward kernel targeted specifically at CDNA3 (gfx942).",
+              "The kernel that actually dispatches is the CK `FmhaFwdKernel` template instantiated for the requested dtype, head dimension, and causal flag \u2014 which we"
+            ],
+            "title": "Attention kernels on MI300X: a utilization story \u2014 Midia Reshadi"
+          },
+          {
+            "url": "https://rocm.blogs.amd.com/software-tools-optimization/cdna4-gemm-kernels/README.html",
+            "excerpts": [
+              "For each `K` tile (`128`), one lane consumes:",
+              "`A`: `32` FP8 elements as two chunks ( `A_tile[a_row][k_chunk0 : k_chunk0+15]` and `A_tile[a_row][k_chunk1 : k_chunk1+15]`)",
+              "`B`: `32` FP8 elements as two chunks ( `B_tile[b_row][k_chunk0 : k_chunk0+15]` and `B_tile[b_row][k_chunk1 : k_chunk1+15]`)",
+              "For a `16x128` tile, with row `r` (`0..15`) and column `c` (`0..127`):",
+              "In the top-right panel (output tile), work is split into `64x32` wave blocks: `Wave0-3` and `Wave4-7`",
+              "Inside one wave (`64` lanes), we split lane IDs into a row selector and a K-fragment selector:",
+              "The swizzling pattern used here is a row-based XOR remap on 16-byte columns.",
+              "The 8-wave ping-pong pattern employs eight waves per thread block with two waves resident per SIMD."
+            ],
+            "title": "FP8 GEMM Optimization on AMD CDNA\u21224 Architecture"
+          },
+          {
+            "url": "https://github.com/ROCm/aiter/pull/4875/files",
+            "excerpts": [
+              "This PR adds a FlyDSL backward specialised for the unpadded shape and wires it into _flash_attn_varlen_backward behind a gate, so the shape family neither v3 gate accepts gets a native kernel instead of the CK fallback."
+            ],
+            "title": "[FlyDSL] [CI] add gfx942 FMHA varlen backward kernel ... - GitHub"
+          },
+          {
+            "url": "https://gist.github.com/Xinyu-Kang/2a9680a29020178229b3c00c9fdc92a6",
+            "excerpts": [
+              "AMD MI300X (gfx942) - CK vs Triton vs Native PyTorch",
+              "**Architecture** : gfx942",
+              "We compared three implementations:",
+              "**CK (Composable Kernel)** \\- Hand-optimized C++/HIP kernels",
+              "**Triton** \\- Python DSL compiled to GPU kernels",
+              "**Native PyTorch** \\- Standard O(N\u00b2) attention implementation",
+              "This report documents the benchmarking and tuning of flash attention kernels on AMD MI300X GPU using AITER (AMD Inference Triton Extension for ROCm).",
+              "**AITER** : AMD's flash attention library",
+              "**Key Finding** : After tuning, Triton outperforms CK at small sequence lengths (seq=512), while CK dominates at longer sequences.",
+              "|512 |**Triton** |Smaller tiles have less overhead at short sequences |"
+            ],
+            "title": "Flash Attention Kernel Benchmark: CK vs Triton vs PyTorch on AMD MI300X \u00b7 GitHub"
+          },
+          {
+            "url": "https://github.com/RadeonFlow/RadeonFlow_Kernels",
+            "excerpts": [
+              "This project contains implementations for three GPU kernels specifically tuned for AMD Instinct MI300X Accelerator, namely FP8 Blockwise-scaled GEMM, MoE and MLA.",
+              "These GPU kernels achieve high performance (at least 8x speedup for FP8 GEMM and the other kernels, compared to the reference implementaion",
+              "We implemented the FP8-GEMM and MoE kernels in HIP, and MLA kernel in PyTorch."
+            ],
+            "title": "GitHub - RadeonFlow/RadeonFlow_Kernels: Efficient implementation of DeepSeek Ops (Blockwise FP8 GEMM, MoE, and MLA) and Distributed Ops (All2All, GEMM-RS, AG-GEMM) for AMD Instinct MI300X. \u00b7 GitHub"
+          },
+          {
+            "url": "https://github.com/ROCm/hipBLASLt/issues/1721",
+            "excerpts": [
+              "hipBLASLt: develop branch, commit [402603d](https://github.com/ROCm/hipBLASLt/commit/402603df7b7347a66b0ed5a2f0c6c8c37a685534) at Feb, 28, 2025, hardware: Mi300X fixed to 1005Mhz",
+              "when I run /hipBLASLt/build/release/clients/staging# ./hipblaslt-bench -r f8\\_r -m 16384 -n 16384 -k 16384 performance is: 28 Tflops",
+              "when I run hipBLASLt/build/release/clients/staging# ./hipblaslt-bench -r f8\\_r -m 8192 -n 8192 -k 8192 performance is: 907 Tflops",
+              "why 16K fp8gemm performance is so low?"
+            ],
+            "title": "16K fp8 gemm is low performance using ./hipblaslt-bench MI300X \u00b7 Issue #1721 \u00b7 ROCm/hipBLASLt \u00b7 GitHub"
+          },
+          {
+            "url": "https://github.com/ROCm/ATOM/blob/main/docs/model_ops_guide.md",
+            "excerpts": [
+              "ATOM uses fused kernels to reduce memory traffic by combining multiple operations into a single kernel launch.",
+              "| RMSNorm + FP8 quant | RMSNorm, per-tensor FP8 static quant | `RMSNorm(fused_quant=True)` + `x_scale` | `fused_rms_fp8_per_tensor_static_quant` |",
+              "| RMSNorm + MXFP4 quant | RMSNorm, per-1x32 MXFP4 quant | `RMSNorm(fused_quant=True)` + `QuantType.per_1x32` | `fused_rms_mxfp4_quant` |",
+              "| RMSNorm + add + pad | Residual add, RMSNorm, output padding | `RMSNorm(x_pad_to_multiple>0)` | `fused_add_rmsnorm_pad` |"
+            ],
+            "title": "ATOM/docs/model_ops_guide.md at main \u00b7 ROCm/ATOM \u00b7 GitHub"
+          },
+          {
+            "url": "https://github.com/ROCm/TransformerEngine/blob/dev/README.rst",
+            "excerpts": [
+              "```rst CK JIT ^^^^^^ TE uses the AITER library as fused attention backend on ROCm which includes Composable Kernels (CK) MHA kernels library. ```",
+              "NVTE_FUSED_ATTN - enable the fused attention, default = 1;",
+              "NVTE_FUSED_ATTN_CK - enable the AITER and CK backends, default = 1;",
+              "AITER FA v3 Kernels ~~~~~~~~~~~~~~~~~~~ ROCm TE supports flash-attention v3 fwd/bwd kernels on gfx942 and gfx950 using AITER backend.",
+              "NVTE_CK_USES_FWD_V3 - by default 1, if set to 0, v3 kernels will not be used for fwd pass;",
+              "NVTE_CK_USES_BWD_V3 - by default 1, if set to 0, v3 kernels will not be used for bwd pass;",
+              "```rst These backends are not enabled by default.",
+              "The following environment variables control backend selection: ```",
+              "```rst To select the GEMM backend, use NVTE_ROCM_USE_HIPBLASLT_MXFP4 environment variable which can take the following values:",
+              "0 - use the AITER a4w4 backend (default);",
+              "1 - use the hipBLASLt MXFP4 GEMM backend.",
+              "Blockwise FP8 GEMM support on ROCm (gfx942 and gfx950) ```",
+              "**[07/2026]** `Transformer Engine v2.17 <https://github.com/NVIDIA/TransformerEngine/releases/tag/v2.17>`_ introduces NCCL-backed",
+              "This functionality can be controlled by the following environment variables:"
+            ],
+            "title": "TransformerEngine/README.rst at dev \u00b7 ROCm/TransformerEngine \u00b7 GitHub"
+          },
+          {
+            "url": "https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/optimization/workload-optimization.html",
+            "excerpts": [
+              "Most guidance in this document applies to both MI300 Series (CDNA3, gfx942, including MI300X and MI325X) and MI350 Series (CDNA4, gfx950, including MI350X and MI355X).",
+              "computational operations (such as `GEMM`) provided by ROCm libraries like [hipBLASLt](#mi300x-hipblaslt), [Composable Kernel](#mi300x-ck), [MIOpen](#mi300x-miopen), and [RCCL](#mi300x-rccl).",
+              "This tuning aims to maximize efficiency and throughput on Instinct MI300X and MI350X GPUs to gain improved application performance.",
+              "Example 1: Benchmark mix fp8 GEMM",
+              "HIP_FORCE_DEV_KERNARG=1 hipblaslt-bench --alpha 1 --beta 0 -r f16_r \\ --a_type f16_r --b_type f8_r --compute_type f32_f16_r \\",
+              "The performance of a GEMM kernel is significantly influenced by the input values.",
+              "MXFP8 (E5M2, E4M3): 8-bit with block scaling, peak 4.6 PF (MI350X) / 5.0 PF (MI355X)"
+            ],
+            "title": "AMD Instinct MI300 Series / MI350 Series workload optimization"
+          },
+          {
+            "url": "https://github.com/pytorch/ao/pull/3996",
+            "excerpts": [
+              "Repository: pytorch/ao",
+              "**Environment:** PyTorch 2.9.1+rocm7.2.0, Triton 3.5.1+rocm7.2.0, single MI300X GPU",
+              "All 9 test configurations produce **bit-identical** results between old (per-expert loop) and new (grouped GEMM kernel) paths (max\\_diff = 0.0).",
+              "GEMM Kernel Only: per-expert loop (old) vs grouped kernel (new)",
+              "|E |M |K |N |Old (ms) |New (ms) |Speedup |Old TFLOPS |New TFLOPS |",
+              "|8 |2048 |1024 |1024 |2\\.503 |0\\.227 |**11\\.03x** |13\\.7 |151\\.4 |",
+              "|8 |4096 |2048 |2048 |2\\.798 |0\\.817 |**3\\.42x** |98\\.2 |336\\.3 |",
+              "The new grouped GEMM kernel provides **1\\.2x-11x speedup** over the old per-expert loop at the kernel level, with the largest gains on workloads with many experts and smaller per-expert M.",
+              "Created: 2026-03-04T23:16:30Z",
+              "Updated: 2026-03-10T05:14:41Z"
+            ],
+            "title": "Enable blockwise FP8 training kernels on AMD GPUs (MI300/MI350) by brucechanglongxu \u00b7 Pull Request #3996 \u00b7 pytorch/ao \u00b7 GitHub"
+          },
+          {
+            "url": "https://rocm.docs.amd.com/projects/atom/en/latest/model_ops_guide.html",
+            "excerpts": [
+              "| RMSNorm + FP8 quant | RMSNorm, per-tensor FP8 static quant | `RMSNorm(fused_quant=True)` + `x_scale` | `fused_rms_fp8_per_tensor_static_quant` |",
+              "| RMSNorm + MXFP4 quant | RMSNorm, per-1x32 MXFP4 quant | `RMSNorm(fused_quant=True)` + `QuantType.per_1x32` | `fused_rms_mxfp4_quant` |",
+              "| RMSNorm + add + pad | Residual add, RMSNorm, output padding | `RMSNorm(x_pad_to_multiple>0)` | `fused_add_rmsnorm_pad` |",
+              "| AllReduce + RMSNorm | TP all-reduce, RMSNorm | `RMSNorm(fused_allreduce=True)` | `tensor_model_parallel_fused_allreduce_rmsnorm` |",
+              "| `activation.py` | `SiluAndMul` with fused FP8/MXFP4 quantization |",
+              "| Fused Operation | Components | Controlled By | AITER Kernel |",
+              "| `layernorm.py` | `RMSNorm`, `LayerNorm` with fused allreduce/quant/pad variants |",
+              "`RMSNorm` supports multiple forward paths depending on configuration flags:",
+              "| Condition | Kernel / Path | Returns |"
+            ],
+            "title": "ATOM model operations guide"
+          },
+          {
+            "url": "https://proceedings.mlsys.org/paper_files/paper/2026/file/bc75fa9843a7905bbed9d83895a88f7f-Paper-Conference.pdf",
+            "excerpts": [
+              "BW TFLOPS"
+            ],
+            "title": "HipKittens_MLSys_2026__Camera_Ready"
+          },
+          {
+            "url": "https://arxiv.org/html/2511.08083",
+            "excerpts": [
+              "|FP8 GEMM |8-wave |48 |3222 |",
+              "|FP8 GEMM |4-wave |183 |3327 |",
+              "We validate HipKittens on AMD CDNA3 MI325X and CDNA4 MI355X GPUs.",
+              "|Kernel |Pattern |LoC |TFLOPS |"
+            ],
+            "title": "HipKittens: Fast and Furious AMD Kernels"
+          },
+          {
+            "url": "https://docs.nvidia.com/deeplearning/transformer-engine-releases/release-2.17/user-guide/envvars.html",
+            "excerpts": [
+              "Build-Time Environment Variables \uf0c1",
+              "These environment variables control the build and compilation process of Transformer Engine.",
+              "Build Configuration \uf0c1",
+              "NVTE\\_BUILD\\_DEBUG \uf0c1 Type : `int` (0 or 1) Default : `0` Description : Enable debug build mode.",
+              "When set to `1` , the build includes debug symbols ( `-g` ) and disables optimizations.",
+              "These environment variables control the behavior of Transformer Engine during execution.",
+              "Attention Backend Selection \uf0c1",
+              "NVTE\\_FLASH\\_ATTN \uf0c1 Type : `int` (0 or 1) Default :"
+            ],
+            "title": "Environment Variables \u2014 Transformer Engine 2.17.0 documentation"
+          },
+          {
+            "url": "https://zyphra.com/our-work/training-transformers-and-hybrid-models-on-amd-mi300x",
+            "excerpts": [
+              "The result of this optimization work is that we achieved speedups of 1%, 2%, and 4% for sequence lengths of 2k, 4k, and 8k, respectively for the FA2 backward kernel on MI300X compared to the H100.",
+              "Cache thrashing, data movement cost, and SM utilization are all significantly improved compared to the initial MI300X port baseline during the attention backward pass when investigated via the ROCm profiling suite.",
+              "With our attention backwards kernel in-hand, attention-based models such as dense/MoE transformers are trainable efficiently on MI300X hardware and can achieve high MFU."
+            ],
+            "title": "Frontier Training Kernels for Transformers (FA2) and SSMs (Mamba2) on AMD Instinct MI300X Accelerators | Zyphra"
+          },
+          {
+            "url": "https://rocm.blogs.amd.com/software-tools-optimization/measuring-max-achievable-flops-part2/README.html",
+            "excerpts": [
+              "| AMD Instinct MI300X | 654 TFLOPs (1115 MHz) | 708 TFLOPs (1207 MHz) | 1273 TFLOPs (1230 MHz) |",
+              "We present the actual MAF results for AMD Instinct MI300X and MI325X GPUs across different precision formats (FP16, BF16, and FP8) along with their corresponding median frequencies.",
+              "Measurements by internal AMD Performance Labs as of February 25, 2025 on the AMD Instinct\u2122 MI300X (750W) resulted in 708 TFLOPs BF16 half precision (non-sparse) floating point performance (M=4096, N=4864, 32896) and a median engine clock frequency of 1207MHz.",
+              "1792/1188 = 50.8% Configuration: 2x AMD EPYC 9554 Processor with 2304GB system memory and 8x AMD Instinct\u2122 MI300X (750W) GPU, Ubuntu\u00ae 22.04.5, and ROCm\u2122 6.2.2 & hipBLASLt commit db8e93b4fd6 with System BIOS 1.9 & GPU FW 113-M3000100-102\\[[2](#id2)]",
+              "Measurements by internal AMD Performance Labs as of February 25, 2025 on the AMD Instinct\u2122 MI300X (750W) resulted in 654 TFLOPs FP16 half precision (non-sparse) floating point performance (M=4096, N=4864, 32896) at 1115MHz, 708 TFLOPs BF16 half precision (non-sparse) floating point performance (M=4096, N=4864, 32896) at 1207MHz, and 1223.6 TFLOPs FP8 half precision (non-sparse) floating point performance (M=4096, N=3648, 32896) at 1273MHz Configuration: 2x Intel Xeon Platinum 8480C with 2048GB system memory and 8x AMD Instinct\u2122 MI300X (750W) GPU, Ubuntu\u00ae 22.04.5, and ROCm\u2122 6.3.0 & hipBLASLt commit db8e93b4fd6c785d4ce6cac11cc3b0ad613ece8b with System BIOS C2789.5.BS.1C17.AG.1 & GPU FW 113-M3000100-103 Measurements by internal AMD Performance Labs as of February 25, 2025 on the AMD Instinct\u2122 MI325X (1000W) resulted in 777.8 TFLOPs FP16 half precision (non-sparse) floating point performance (M=4096, N=4864, 32896) at 1354MHz, 840.8 TFLOPs BF16 half precision (non-sparse) floating point performance (M=4096, N=4864, 32896) at 1447MHz, and 1527.7 TFLOPs FP8 half precision (non-sparse) floating point performance (M=4096, N=3648, 32896) at 1464MHz Configuration: 2x Intel Xeon Platinum 8480C with 2048GB system memory and 8x AMD Instinct\u2122 MI300X (750W) GPU, Ubuntu\u00ae 22.04.5, and ROCm\u2122 6.3.0 & hipBLASLt commit db8e93b4fd6 with System BIOS C2789.5.BS.1C17.AG.1 & GPU FW 113-M3250101-100",
+              "Without further ado, here is a table of Max-Achievable FLOPS for AMD Instinct MI300X and MI325X GPUs [\\[4\\]](#id8): | Product | MAF FP16 (median freq.) | MAF BF16 (median freq.) | MAF FP8 (median freq.) | | AMD Instinct MI300X | 654 TFLOPs (1115 MHz) |"
+            ],
+            "title": "Measuring Max-Achievable FLOPs \u2013 Part 2"
+          },
+          {
+            "url": "https://github.com/AMD-AGI/GEAK/blob/main/perf_knowledge/operators/scaled_quant_gemm/backends/hipkittens.md",
+            "excerpts": [
+              "Headline numbers gfx950 (MI355X); validated on gfx942.",
+              "| HK FP8 8-wave ping-pong (48 LoC) | arXiv 2511.08083v1 Table 3 | gfx950 (gfx942 validated); fp8_e4m3/e5m2; M=N=K=8192 | **3222 TFLOPS @ MI355X, Hazy Nov 2025 (academic/author-reported)** | minimal-code FP8 GEMM |",
+              "| HK FP8 4-wave interleave (183 LoC) | arXiv 2511.08083v1 Table 3 | gfx950; fp8; M=N=K=8192 | **3327 TFLOPS @ MI355X, Hazy Nov 2025 (academic)** \u2014 \u2265 hipBLASLt ~3130, \u2265 AMD HIP/C++ 8-wave 3204 | peak FP8 GEMM, robustness across ROCm |",
+              "**8-wave ping-pong** \u2014 two 4-wave groups alternate MFMA vs memory phases, synchronized with",
+              "shared-memory atomics (no `mbarrier` on CDNA).",
+              "Compact: **48 LoC**, large tile.",
+              "reference; for production FP8 GEMM the turnkey path is hipBLASLt / aiter block-scale / the AMD HIP/C++ kernels."
+            ],
+            "title": "GEAK/perf_knowledge/operators/scaled_quant_gemm/backends/hipkittens.md at main \u00b7 AMD-AGI/GEAK \u00b7 GitHub"
+          }
+        ],
+        "confidence": "low"
+      }
+    ],
+    "type": "text",
+    "beta_fields": null,
+    "mcp_tool_calls": null,
+    "content_file": "mi300x-80k-path-trun_b2ed6650f0164e45ad3a56e3937eaf5e.md"
+  }
+}

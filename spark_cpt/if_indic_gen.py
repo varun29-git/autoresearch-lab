@@ -36,7 +36,7 @@ TARGETS = LANGS + ("en",)
 KINDS = ("format", "cross", "both")
 PER = 4
 N_REQUESTS = 1600
-TRAIN = 6000
+TRAIN = 6320
 HELDOUT = 80
 SOURCE = "sarvam_if_indic"
 

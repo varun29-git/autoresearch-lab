@@ -7,15 +7,14 @@ Commands (each reads and writes JSON; the chain calls them between GPU jobs):
                 knowledge held-out items in English.
 ``gate``        Spark-X2.6-4B against the final SFT model on the gate set. The 4B passes a domain when its
                 accuracy beats SFT's, it closes at least 95% of its answers and loops on at most 1%.
-``queue``       One GPU's specialists with run and scoring deadlines, the original hours scaled into the
-                time left. GPU A: math 16 h, code 10 h, science 12 h, reading/knowledge 10 h. GPU B: customer
-                18 h, function calling 12 h, instructions 18 h. When the 4B passes math, the math hours go to
-                Indic STEM (Indic math and science); when it passes code, the code hours do too; when it passes
-                science, the science specialist trains the Indic languages only.
-``routes``      The OPD teacher of every (pool, English / Indic) bucket: the passing candidate with the best
-                held-out accuracy among the SFT model, the specialists that trained the pool (closed >= 95%,
-                loops <= max(1%, SFT's), accuracy not below SFT's) and, for English buckets, the 4B (when it
-                passed the same closure and loop limits). Writes the OPD mix with the §11 shares.
+``queue``       One GPU's specialists with run and scoring deadlines. Hours stay as written unless the
+                time left is shorter, in which case they shrink to fit; spare time goes to the merge.
+                GPU A: Indic STEM 12 h, function calling 12 h. GPU B: instructions 10 h, customer 8 h,
+                reading/knowledge 10 h. English math, code and science are the 4B's in the merge.
+``routes``      The OPD teacher of every (pool, English / Indic) bucket: the candidate with the best
+                held-out accuracy among the SFT model, the specialists that trained the pool, and the 4B
+                on every English pool it was scored on. A candidate has to finish at least 95% of answers,
+                loop no more than max(1%, SFT's), and score at least as well as SFT. Writes the OPD mix.
 """
 from __future__ import annotations
 
@@ -27,19 +26,16 @@ from pathlib import Path
 import sys
 
 SPECIALISTS = {
-    "math": {"gpu": "A", "hours": 16, "mix": {"math": 1.0}, "langs": "", "modes": "high=0.5,low=0.3,off=0.2", "kl": 0.0},
-    "indic_stem": {"gpu": "A", "hours": 0, "mix": {"math": 0.6, "science": 0.4}, "langs": "!en",
+    "indic_stem": {"gpu": "A", "hours": 12, "mix": {"math": 0.6, "science": 0.4}, "langs": "!en",
                    "modes": "high=0.5,low=0.3,off=0.2", "kl": 0.0},
-    "code": {"gpu": "A", "hours": 10, "mix": {"code": 1.0}, "langs": "en", "modes": "high=0.4,low=0.4,off=0.2", "kl": 0.0},
-    "science": {"gpu": "A", "hours": 12, "mix": {"science": 1.0}, "langs": "", "modes": "high=0.5,low=0.3,off=0.2",
-                "kl": 3e-4},
-    "knowledge": {"gpu": "A", "hours": 10, "mix": {"knowledge": 0.7, "translation": 0.3}, "langs": "",
-                  "modes": "low=0.6,off=0.4", "kl": 1e-3},
-    "customer": {"gpu": "B", "hours": 18, "mix": {"customer": 1.0}, "langs": "", "modes": "off=0.6,low=0.4", "kl": 1e-3},
-    "tools": {"gpu": "B", "hours": 12, "mix": {"tools": 1.0}, "langs": "", "modes": "low=0.5,off=0.5", "kl": 1e-3},
-    "instructions": {"gpu": "B", "hours": 18, "mix": {"instructions": 1.0}, "langs": "", "modes": "off=0.6,low=0.4",
+    "tools": {"gpu": "A", "hours": 12, "mix": {"tools": 1.0}, "langs": "", "modes": "low=0.5,off=0.5", "kl": 1e-3},
+    "instructions": {"gpu": "B", "hours": 10, "mix": {"instructions": 1.0}, "langs": "", "modes": "off=0.6,low=0.4",
                      "kl": 1e-3},
+    "customer": {"gpu": "B", "hours": 8, "mix": {"customer": 1.0}, "langs": "", "modes": "off=0.6,low=0.4", "kl": 1e-3},
+    "knowledge": {"gpu": "B", "hours": 10, "mix": {"knowledge": 0.7, "translation": 0.3}, "langs": "",
+                  "modes": "low=0.6,off=0.4", "kl": 1e-3},
 }
+QUEUE = {"A": ("indic_stem", "tools"), "B": ("instructions", "customer", "knowledge")}
 GATE_DOMAINS = ("math", "code", "science")
 GATE_TAKE = {"math": 200, "science": 150, "tools": 100, "customer": 100}
 SCORE_HOURS = 0.75
@@ -103,25 +99,13 @@ def gate(sft_report, teacher_report):
 
 # ---- queues -----------------------------------------------------------------------------------
 def plan_queue(gpu, gate_result, start, end):
-    passed = (gate_result or {}).get("domains", {})
-    if gpu == "A":
-        slots = []
-        for name, hours in (("math", 16), ("code", 10), ("science", 12), ("knowledge", 10)):
-            if name in ("math", "code") and passed.get(name):
-                stem = next((s for s in slots if s["name"] == "indic_stem"), None)
-                if stem: stem["hours"] += hours
-                else: slots.append({"name": "indic_stem", "hours": hours})
-                continue
-            slots.append({"name": name, "hours": hours})
-        for s in slots:
-            if s["name"] == "science" and passed.get("science"): s["langs"] = "!en"
-    else:
-        slots = [{"name": n, "hours": SPECIALISTS[n]["hours"]} for n in ("customer", "tools", "instructions")]
+    del gate_result  # the 4B gate chooses merge teachers; it no longer adds or drops a specialist
+    slots = [{"name": n, "hours": SPECIALISTS[n]["hours"]} for n in QUEUE[gpu]]
     total = sum(s["hours"] for s in slots)
     budget = (end - start).total_seconds() / 3600 - SCORE_HOURS * len(slots)
     if budget <= 0:
         raise ValueError(f"no time left for GPU {gpu}: {start} to {end}")
-    scale, at = budget / total, start
+    scale, at = min(1.0, budget / total), start
     for s in slots:
         spec = SPECIALISTS[s["name"]]
         s.update({k: spec[k] for k in ("mix", "modes", "kl")})
@@ -137,10 +121,10 @@ def plan_queue(gpu, gate_result, start, end):
 def routes(sft_report, specialist_reports, teacher_report=None, gate_result=None):
     """``specialist_reports``: {name: (pools it trained, langs filter, score report)}.
 
-    The 4B only teaches English buckets of gate domains it passed: it knows neither our identity nor our
-    customer/tool formats, and its Indic rows are untrained means."""
+    The 4B competes for every English pool it has a score for. Its tool tags are the stock Spark tokens,
+    copied bit for bit. It does not teach Indic: those embedding rows are untrained means."""
+    del gate_result
     sft = sft_report["report"]
-    passed = {d for d, ok in ((gate_result or {}).get("domains") or {}).items() if ok}
     chosen, table = {}, {}
     for (pool, grp), share in OPD_SHARES.items():
         groups = ("en", "indic") if grp == "all" else (grp,)
@@ -159,10 +143,11 @@ def routes(sft_report, specialist_reports, teacher_report=None, gate_result=None
                 ok = (stats["closed"] >= CLOSED and stats["looped"] <= max(LOOPED, base["looped"])
                       and stats["accuracy"] >= base["accuracy"])
                 candidates.append((name, stats["accuracy"], ok, f"closed {stats['closed']}, looped {stats['looped']}"))
-            if teacher_report and g == "en" and pool in passed:
+            if teacher_report and g == "en":
                 stats = _group_stats(teacher_report["report"], pool, g)
                 if stats is not None:
-                    ok = stats["closed"] >= CLOSED and stats["looped"] <= LOOPED
+                    ok = (stats["closed"] >= CLOSED and stats["looped"] <= max(LOOPED, base["looped"])
+                          and stats["accuracy"] >= base["accuracy"])
                     candidates.append(("4b", stats["accuracy"], ok, f"closed {stats['closed']}, looped {stats['looped']}"))
             passing = [c for c in candidates if c[2]]
             best = max(passing, key=lambda c: (c[1], c[0] not in ("sft", "4b")))
