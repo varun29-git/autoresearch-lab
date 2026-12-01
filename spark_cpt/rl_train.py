@@ -367,15 +367,16 @@ class Run:
             counts[p] += 1
         retired, chosen = set(self.state["retired"]), []
         for pool, count in sorted(counts.items()):
-            items, cursor = self.pools[pool], self.state["cursor"].get(pool, 0)
-            taken = 0
-            while taken < count:
-                index = (cursor * self.dist.world + self.dist.rank) % len(items)
-                cursor += 1
-                if items[index]["id"] in retired and cursor < 10 * len(items):
-                    continue
-                chosen.append(items[index]); taken += 1
-            self.state["cursor"][pool] = cursor
+            # Filter before indexing so retirement remains effective after
+            # multiple epochs and exhausted pools terminate without a busy loop.
+            items = [item for item in self.pools[pool] if item["id"] not in retired]
+            if not items:
+                continue
+            cursor = self.state["cursor"].get(pool, 0)
+            for offset in range(count):
+                index = ((cursor + offset) * self.dist.world + self.dist.rank) % len(items)
+                chosen.append(items[index])
+            self.state["cursor"][pool] = cursor + count
         return chosen
 
     # rollouts

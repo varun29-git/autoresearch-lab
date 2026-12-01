@@ -388,6 +388,11 @@ def test_draw_skips_retired_and_splits_pools():
         run.state["retired"] = [first[0]["id"]]
         later = [it["id"] for s in range(1, 4) for it in run.draw(s)]
         assert first[0]["id"] not in later
+        for pool in run.pools:
+            run.state["cursor"][pool] = 100 * len(run.pools[pool])
+        assert first[0]["id"] not in [it["id"] for it in run.draw(4)]
+        run.state["retired"] = [it["id"] for rows in run.pools.values() for it in rows]
+        assert run.draw(5) == []
 
 
 if __name__ == "__main__":

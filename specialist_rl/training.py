@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import math
 from pathlib import Path
 
 from specialist_rl.scoring import correctness, judged, score_group
@@ -9,19 +10,39 @@ from specialist_rl.scoring import correctness, judged, score_group
 
 def _summarize(records):
     n = max(1, len(records))
+    lengths = sorted(row["tokens"] for row in records)
+    p95 = lengths[math.ceil(.95 * len(lengths)) - 1] if lengths else 0
     return {
-        "accuracy": round(sum(row["score"] if row["check"] == "chrf" else float(row["ok"]) for row in records) / n, 4),
+        "accuracy": round(sum(row["score"] * row["finished"] if row["check"] == "chrf" else float(row["ok"])
+                              for row in records) / n, 4),
+        "raw_score": round(sum(row["score"] for row in records) / n, 4),
         "closed": round(sum(row["finished"] for row in records) / n, 4),
         "looped": round(sum(row["looped"] for row in records) / n, 4),
         "abstained": round(sum(row["abstained"] for row in records) / n, 4),
         "tokens": round(sum(row["tokens"] for row in records) / n, 1),
+        "p95_tokens": p95,
+        "unclosed_thinking": round(sum(row.get("unclosed_thinking", False) for row in records) / n, 4),
         "n": len(records),
     }
 
 
 def evaluation_subset(items, modes, limit):
     eligible = [item for item in items if not modes or modes.get(item.get("mode", "off"), 0) > 0]
-    return eligible[:limit] if limit > 0 else eligible
+    if limit <= 0:
+        return eligible
+    from collections import deque
+    cells = defaultdict(deque)
+    for item in eligible:
+        cells[item.get("lang"), item.get("target"), item.get("mode", "off")].append(item)
+    selected = []
+    while cells and len(selected) < limit:
+        for key in list(cells):
+            selected.append(cells[key].popleft())
+            if not cells[key]:
+                del cells[key]
+            if len(selected) == limit:
+                break
+    return selected
 
 
 def exclusion_ids(paths):
@@ -107,16 +128,21 @@ def install():
                 for item, result, text, (value, _) in zip(chunk, results, texts, scores):
                     row = judged(item, result, text, value)
                     row["mode"] = item.get("mode", "off")
+                    row["target"] = item.get("target") or item["lang"]
+                    row["unclosed_thinking"] = row["mode"] in ("low", "high") and "</think>" not in text
                     records.append(row)
             gathered = [row for rank_records in self.dist.gather_objects(records) for row in rank_records]
             report = {}
             cells = defaultdict(list)
+            target_cells = defaultdict(list)
             for pool in pools:
                 rows = [row for row in gathered if row["pool"] == pool]
                 report[pool] = _summarize(rows)
                 for row in rows:
                     cells[f"{pool}/{row['lang']}/{row['mode']}"].append(row)
+                    target_cells[f"{pool}/{row['target']}/{row['mode']}"].append(row)
             report["_cells"] = {key: _summarize(rows) for key, rows in sorted(cells.items())}
+            report["_target_cells"] = {key: _summarize(rows) for key, rows in sorted(target_cells.items())}
             report["_composite"] = round(sum(report[pool]["accuracy"] for pool in pools) / max(len(pools), 1), 4)
             n_all = max(sum(report[pool]["n"] for pool in pools), 1)
             report["_closed"] = round(sum(report[pool]["closed"] * report[pool]["n"] for pool in pools) / n_all, 4)
@@ -158,7 +184,9 @@ def install():
         best = path.with_name("model-best.pt")
         if path.name == "model-final.pt" and best.exists():
             import torch
-            payload = dict(payload, model=torch.load(best, map_location="cpu", weights_only=False)["model"])
+            selected = torch.load(best, map_location="cpu", weights_only=False)
+            payload = dict(payload, model=selected["model"], state=selected["state"],
+                           eval=selected.get("eval"), stopping_state=payload.get("state"))
         return original_save(path, payload)
 
     rl_train.Run = SpecialistRun
@@ -285,7 +313,10 @@ def train(argv=None):
     if arguments.resume:
         if not preflight_path.is_file():
             raise ValueError("--resume requires the launch-preflight.json written by the verified launcher")
-        previous = json.loads(preflight_path.read_text())["arguments"]
+        prior_preflight = json.loads(preflight_path.read_text())
+        if prior_preflight.get("launch_manifest_sha256") != file_hash(launch.launch_manifest):
+            raise ValueError("resume launch manifest differs from the recorded data contract")
+        previous = prior_preflight["arguments"]
         operational = {"resume", "hours", "deadline", "max_steps", "eval_every", "checkpoint_every", "output"}
         for key in set(current_args) - operational:
             if previous.get(key) != current_args.get(key):

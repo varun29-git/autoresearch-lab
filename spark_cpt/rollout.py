@@ -14,7 +14,7 @@ cache. Attention is grouped-query SDPA with an explicit mask; query heads ``4g..
 head ``g``, as in ``enable_gqa``.
 
 Each result holds the sampled token ids (the end token included when one was sampled), their log
-probabilities under the untempered model (the behaviour policy for truncated importance
+probabilities under the temperature-adjusted behaviour policy for truncated importance
 sampling), and whether the row ended on an end token.
 """
 from __future__ import annotations
@@ -171,7 +171,7 @@ class Sampler:
 
     @staticmethod
     def _sample(logits, temperature, generator):
-        logp = logits.log_softmax(-1)
+        logp = (logits / temperature if temperature > 0 else logits).log_softmax(-1)
         if temperature <= 0:
             tokens = logits.argmax(-1)
         else:

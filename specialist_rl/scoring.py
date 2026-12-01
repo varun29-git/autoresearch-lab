@@ -50,10 +50,16 @@ def score_group(item, texts, results, scores=None):
     output = []
     for fact, ok, length in zip(facts, corrects, bonuses):
         fact["correct"] = ok
+        repetition = rewards.REPETITION_COST if fact["looped"] else 0.0
+        overlong = rewards.overlong_penalty(fact["tokens"], item["cap"])
+        # Preserve the documented preference for a completed correct answer.
+        # Stacking both costs previously put it below a short wrong answer.
+        if ok:
+            overlong = min(overlong, max(0.0, 0.5 - repetition))
         output.append(rewards.combine(
             fact["score"], lang_ok=fact["lang_ok"], fmt_bonus=fact["bonus"],
-            repetition=rewards.REPETITION_COST if fact["looped"] else 0.0,
-            truncated=not fact["finished"], overlong=rewards.overlong_penalty(fact["tokens"], item["cap"]),
+            repetition=repetition,
+            truncated=not fact["finished"], overlong=overlong,
             length=length,
         ))
     return output, facts

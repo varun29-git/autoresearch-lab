@@ -105,6 +105,9 @@ def opd_reverse_kl(student_hidden, student_weight, teacher, mask, top_k=64, rows
         raise ValueError("rows exceed the teacher vocabulary")
     hs = student_hidden[mask]
     ht = teacher[0][mask] if pair else teacher[mask]
+    student_weight = student_weight.to(hs.dtype)
+    if pair:
+        teacher = (teacher[0], teacher[1].to(ht.dtype))
     parts = []
     for lo in range(0, len(hs), chunk):
         part = (ht[lo:lo + chunk], teacher[1]) if pair else ht[lo:lo + chunk]

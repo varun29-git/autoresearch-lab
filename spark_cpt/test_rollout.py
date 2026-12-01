@@ -86,6 +86,14 @@ def test_sampling_is_seeded_and_capped():
     assert len({tuple(r["ids"]) for r in a[:4]}) > 1
 
 
+def test_sampler_records_the_temperature_adjusted_behavior_probability():
+    logits = torch.tensor([[1., 2., 3.]])
+    generator = torch.Generator().manual_seed(1)
+    tokens, logp = Sampler._sample(logits, .5, generator)
+    expected = (logits / .5).log_softmax(-1).gather(1, tokens[:, None])[:, 0]
+    torch.testing.assert_close(logp, expected)
+
+
 def test_load_from_copies_weights():
     student, copy = tiny(4, seed=1), tiny(4, seed=2)
     Sampler(copy).load_from(student)

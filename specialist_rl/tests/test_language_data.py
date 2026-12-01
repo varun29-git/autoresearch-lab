@@ -240,6 +240,11 @@ class KnowledgeRepairTests(unittest.TestCase):
         self.assertEqual(data.closed_book_reward("Paris", answers), 1.0)
         self.assertEqual(data.short_answer_reward("Par", answers), 0.0)
 
+    def test_multiline_claims_are_part_of_the_scored_answer(self):
+        self.assertLess(data.short_answer_reward("Paris\nLondon is also the answer", ["Paris"]), 1.0)
+        self.assertFalse(data.abstained("I don't know\nParis"))
+        self.assertEqual(data.closed_book_reward("I don't know\nParis", ["Paris"]), data.WRONG)
+
     def test_indicsquad_gold_is_replaced_only_by_aligned_passage_answers(self):
         row = self.reading_row()
         passage = "प्रश्न का सही उत्तर नई दिल्ली है।"

@@ -280,7 +280,9 @@ def first_line(text):
 
 def short_answer_reward(text, answers):
     """Reading-comprehension reward: best partial token F1 against any aligned answer."""
-    answer = first_line(text)
+    # Score the entire final answer so a correct first line cannot conceal
+    # unsupported claims or a contradictory answer on subsequent lines.
+    answer = str(text).rsplit("</think>", 1)[-1].strip()
     if not answer:
         return 0.0
     return max((token_f1(answer, gold) for gold in answers), default=0.0)
@@ -291,7 +293,8 @@ ABSTAIN = frozenset(" ".join(normalize(phrase)) for phrase in DONT_KNOW)
 
 def abstained(text):
     """Only a bare abstention qualifies; a hedge followed by a guess remains a guess."""
-    return " ".join(normalize(first_line(text))) in ABSTAIN
+    answer = str(text).rsplit("</think>", 1)[-1].strip()
+    return " ".join(normalize(answer)) in ABSTAIN
 
 
 def closed_book_reward(text, answers):
