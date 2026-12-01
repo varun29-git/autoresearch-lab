@@ -85,6 +85,19 @@ def test_ratio_one_with_positive_advantage_gives_minus_mean_advantage():
     assert float(stats["clip_fraction"]) == 0 and float(stats["kl"]) == 0
 
 
+def test_bf16_head_updates_fp32_master_weight_outside_autocast():
+    hidden, weight, targets, mask = batch(17)
+    hidden = hidden.detach().bfloat16().requires_grad_()
+    with torch.no_grad():
+        logits = torch.nn.functional.linear(hidden, weight.bfloat16()).float()
+        old = logits.log_softmax(-1).gather(-1, targets[..., None])[..., 0]
+    loss, stats = grpo_token_loss(hidden, weight, targets, mask, old, torch.ones_like(old), chunk=3)
+    torch.testing.assert_close(stats["mean_ratio"], torch.tensor(1.0))
+    loss.backward()
+    assert weight.grad.dtype == torch.float32
+    assert torch.isfinite(weight.grad).all() and weight.grad.abs().sum() > 0
+
+
 def test_clipping_engages_above_1_28_and_below_0_8_by_advantage_sign():
     ratios = torch.tensor([1.5, 1.5, 0.6, 0.6, 1.25, 1.30, 0.81, 0.75, 1.1, 0.9])
     signs = torch.tensor([1., -1., 1., -1., 1., 1., -1., -1., 1., -1.])

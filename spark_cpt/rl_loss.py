@@ -38,9 +38,14 @@ def token_logprobs(hidden, weight, targets, mask, chunk=1024):
     """Differentiable log p(target) at the ``mask`` positions, in row-major order."""
     mask = mask.bool()
     h, y = hidden[mask], targets[mask]
+    if not len(y):
+        return h.sum(-1).float()
+    # RL computes the head outside model autocast. Share one cast across the
+    # checkpointed chunks while keeping gradients connected to the FP32 weight.
+    weight = weight.to(h.dtype)
     parts = [checkpoint(_logp_chunk, h[lo:lo + chunk], weight, y[lo:lo + chunk], use_reentrant=False)
              for lo in range(0, len(y), chunk)]
-    return torch.cat(parts) if parts else h.sum(-1).float()
+    return torch.cat(parts)
 
 
 def grpo_token_loss(hidden, weight, targets, mask, old_logp, advantages_per_token, clip_low=0.2, clip_high=0.28,

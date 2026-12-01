@@ -685,14 +685,19 @@ def main(argv=None):
     ckpts = sorted(out.glob("ckpt-*.pt"))
     if ckpts and not a.resume: raise ValueError("output holds checkpoints; pass --resume")
     source = ckpts[-1] if ckpts else Path(a.weights)
-    loaded = torch.load(source, map_location=device, weights_only=False)
+    # Fresh RL starts from model weights only. An SFT resume checkpoint also
+    # contains its optimizer, which must not be materialized on the GPU.
+    if ckpts:
+        loaded = torch.load(source, map_location=device, weights_only=False)
+    else:
+        loaded = torch.load(source, map_location="cpu", mmap=True, weights_only=False)
     model.load_state_dict(loaded["model"], strict=True)
     optimizer = build_optimizer(model, SimpleNamespace(train_rows_from=0, peak_lr=a.lr, weight_decay=a.weight_decay))
     sampler = Sampler(reference, eos_ids=(EOS,), pad_id=PAD)
     kl_reference = None
     if a.kl > 0:
         kl_reference, _ = build_model(a, length, path=a.init)
-        frozen = torch.load(a.kl_reference or a.weights, map_location=device, weights_only=False)["model"]
+        frozen = torch.load(a.kl_reference or a.weights, map_location="cpu", mmap=True, weights_only=False)["model"]
         with torch.no_grad():
             for name, parameter in kl_reference.named_parameters(): parameter.copy_(frozen[name])
         del frozen
