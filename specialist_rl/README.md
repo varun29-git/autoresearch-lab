@@ -202,6 +202,48 @@ threshold. Instruction counts inherit the instruction scorer's limitations;
 these counters do not certify semantic relevance or reasoning truth. They do
 not change sampling, rewards, gradients or checkpoint selection.
 
+## Explicit overnight curriculum phase
+
+`overnight_data` builds a separate, split-preserving candidate from the existing
+aligned passage QA, STEM and translation rows. Its instruction pool combines
+an exact source answer with plain/JSON/bullet/tag output requirements; missing
+passage cases use an explicit native-language abstention answer. This replaces
+the free-form instruction reward proxy in this phase, without claiming to
+verify arbitrary open-ended instruction quality. Direct-answer replay uses
+source references; short worked math replay additionally requires a matching
+`math_verify` final answer, closed thinking, no repetition and no detected
+standalone numeric contradictions. These screens do not verify every reasoning
+step. Both variants and their original source problem retain their split.
+
+`python -m specialist_rl.overnight --config /external/phase.json` verifies the
+data, replay and source hashes before GPU construction. A new objective requires
+an explicit phase fork, records its old preflight and initialization choice,
+resets optimizer/best-selection history, and preserves the last resume point
+until the next atomic save. Same-phase resumes retain the phase policy hash.
+The existing architecture and optimizer implementation are reused.
+
+The STEM curriculum begins with more low/off thinking, shorter source solutions
+and previously mixed-success training examples, then increases hard/high-mode
+coverage. Resampling permits at most one replacement pass within the original
+aggregate generation-cap budget again. Mean-centered advantages avoid scaling
+tiny reward differences to unit size. Every minibatch mixes in two reference
+examples at a configured CE weight, providing a gradient on otherwise flat
+RL batches. Instruction replay receives half the language replay slots. Pool
+regression gates, finite-gradient checks and the existing bounded rollback
+policy remain active. Per-step receipts distinguish sampled/selected/unique
+prompts, completions, trained completions, replay examples and generated tokens.
+
+One quarter of heldout problem families is reserved for once-only final
+selected-versus-SFT evaluation, with the remaining examples used for monitoring.
+The final fold does not control the curriculum or in-training checkpoint
+selection. `overnight_supervisor` enforces an absolute deadline within 12 hours,
+including a reserved final evaluation window. It supervises the training
+process, not provider billing. Final selected weights are exposed through a
+separate `model-overnight-final.pt` alias, preserving any previous regular
+`model-final.pt` artifact. Configuration, generated datasets, receipts and model
+artifacts remain outside Git. Starting this entry point requires campaign
+authorization; preparing its artifacts does not authorize a paid launch.
+
 Print the revised teacher configuration:
 
 ```bash

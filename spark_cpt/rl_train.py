@@ -707,6 +707,8 @@ def main(argv=None):
     run.load(a.train, a.heldout)
     if ckpts:
         restore_optimizer(optimizer, loaded["optimizer"]); run.state = loaded["rl_state"]
+    if hasattr(run, "prepare_phase"):
+        run.prepare_phase(source)
     del loaded
     contract = {"schema": "spark_rl_v1", "args": {k: v for k, v in vars(a).items() if k != "resume"},
                 "recipe": recipe, "pools": {p: len(v) for p, v in run.pools.items()},
