@@ -1,0 +1,210 @@
+# Specialist RL data and reward handoff
+
+This folder is an isolated replacement for the audited specialist data/reward path. Existing `spark_cpt` files are not edited. The runtime wrappers import and patch those modules in memory only.
+
+No specialist training, GPU scoring, paid teacher generation, or cloud launch is part of this package. Raw corpora, generated candidates, evidence files, and local dependencies are excluded from Git.
+
+## Teacher layout
+
+- **1.7B Indic STEM:** math and science.
+- **4B Indic Agent:** customer support and tools, trained separately from the stock English 4B.
+- **1.7B Indic Language & Knowledge:** instructions, knowledge/reading, and translation.
+- **Stock 4B:** all English routes.
+
+The stock English teacher uses 44,224 original vocabulary rows. Every trained specialist, including the 4B Indic Agent, uses the full 65,536-row vocabulary. Specialist weights are mandatory and must be explicit; missing weights/routes/buckets are errors.
+
+## What is repaired
+
+- Science: terminal `A–J` answers, shuffled options, native answer prefixes, bold/parenthesized labels, raw teacher evidence, duplicate/nonunique choices, and malformed text rejection.
+- Math: confirmed false/open/multi-part prompt quarantine without replacing `math_verify` equivalence.
+- Indic no-thinking: same-split `off` variants with direct-answer caps.
+- Translation: explicit target instruction, gold-language reward target, bidirectional deduplication, and non-translation source removal.
+- IF: contradiction checks, supported-language checks, and validation through the actual IFEvalG registry rather than a small hardcoded subset.
+- Knowledge: raw answer/passage alignment and Unicode `Nd` normalization in F1/abstention scoring.
+- Tools/customer: recursive schema validation, narrow numeric-string normalization, unsupported-target rejection, retry checks, and deterministic action quotas with an explicit feasible total.
+- OPD/runtime: strict teacher weights and bucket sets, full-vocabulary Indic-agent distillation, romanized-user metadata, stratified evaluation, and best-checkpoint export on final rollback.
+- Native IF: the separate 6,320-row pool is merged only with full benchmark decontamination and deduplication.
+
+## Readiness levels
+
+**Candidate** means the repaired rows pass the structural audit: supported languages, valid golds, valid references, valid schemas, unique IDs, nonempty splits, and split-consistent variants. A structural audit by itself never authorizes training.
+
+**Training-data ready** means a small prepared launch manifest binds the exact train/held-out hashes, row counts, tokenizer hash, structural audits, and difficulty-selection policy. The manifests use relative artifact names and support an explicit `--data-root` after relocation.
+
+Tonight's policy is **`online_zero_variance`**. The trainer samples G rollouts per prompt, drops groups with no reward variance, and retires always-solved clean prompts. This is valid online GRPO difficulty handling; pre-scoring all 123,464 unique base problems eight times (987,712 generations) is not a correctness prerequisite. Optional offline filtering remains available through `finalize`.
+
+**Release ready** is separate and remains false until post-training accuracy, EOS, and loop gates pass per domain/language/mode on sufficiently large external evaluations. Optimizer steps or a small relative SFT improvement do not establish production quality.
+
+## File map
+
+- `stem.py`: STEM evidence parsing and no-thinking variants.
+- `language_data.py`: translation, IF, and knowledge repair/rewards.
+- `agent_data.py`: recursive tool schemas and customer action mixtures.
+- `packed.py`: raw science answer extraction through the current repo selectors.
+- `science_evidence.py`: standalone packed-SFT science extraction for the read-only pod.
+- `knowledge_evidence.py`: standalone IndicSQuAD alignment extraction.
+- `rebuild.py`: candidate build, audit, preparation, and optional offline finalization CLI.
+- `romanized.py`: romanized-user annotation and hash recomputation.
+- `readiness.py`: portable, tokenizer-bound launch manifests and artifact verification.
+- `teachers.py`: three Indic teacher recipes, censuses, and command-spec generation.
+- `validate.py`: streaming structural audits.
+- `routes.py`: revised teacher routes, exact OPD shares, and absolute release gates.
+- `scoring.py`: corrected production scoring with a captured, nonrecursive Spark fallback.
+- `training.py`: verified runtime integration, stratified evaluation, resume checks, and best-final safeguards.
+- `launch_train.py`, `launch_score.py`, `launch_opd.py`: launch wrappers.
+- `tests/`: standard-library CPU regression tests plus alternate-environment runtime integration.
+
+## Test
+
+```bash
+python3 -m unittest discover -s specialist_rl/tests -v
+"Alternate direction/.venv/bin/python" -m unittest specialist_rl.tests.runtime_integration -v
+```
+
+The discovery suite requires only the standard library; the runtime integration uses the existing alternate environment. The real rebuild uses that environment plus the isolated dependency directory:
+
+```bash
+"Alternate direction/.venv/bin/python" -m pip install --target specialist_rl/.deps 'pyarrow>=15,<27'
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH=specialist_rl/.deps
+```
+
+## Rebuild the real candidates
+
+The evidence files used here are `inputs/science_answers.json` and `inputs/knowledge_alignment.json`. Science evidence must cover every science row that is to be retained; missing evidence is dropped, never replaced with the old corrupted label. Knowledge evidence must contain source answers and the corresponding passage.
+
+```bash
+"Alternate direction/.venv/bin/python" -m specialist_rl.rebuild repair \
+  --input specialist_rl/inputs/rl_v4_clean \
+  --native-if specialist_rl/inputs/rl_if_indic_v2 \
+  --teacher-answers specialist_rl/inputs/science_answers.json \
+  --aligned-answers specialist_rl/inputs/knowledge_alignment.json \
+  --template specialist_rl/inputs/chat_template.jinja \
+  --tokenizer specialist_rl/inputs/tokenizer.json \
+  --bench-indic specialist_rl/inputs/bench_indic \
+  --bench-text specialist_rl/inputs/bench_text \
+  --output specialist_rl/outputs/candidate-v3 \
+  --customer-quotas
+```
+
+The pipeline curates base rows first and adds `off` variants afterward. This avoids the old user-text deduplicator deleting every no-thinking variant as a duplicate of its thinking source.
+
+For disk-constrained local rebuilds, `SPECIALIST_RL_FREE_COPIES=1` removes reproducible benchmark/native-IF copies and the isolated `.deps` directory after their contents are loaded into memory, then removes the curation temp directory. It never removes the cleaned source, evidence files, final candidates, or tokenizer/template. Restore those copies and reinstall `.deps` before running the full rebuild again.
+
+## Audit an artifact
+
+```bash
+"Alternate direction/.venv/bin/python" -m specialist_rl.rebuild audit \
+  --input specialist_rl/outputs/candidate-v3 \
+  --tokenizer specialist_rl/inputs/tokenizer.json \
+  --output specialist_rl/outputs/candidate-v3-audit.json
+```
+
+The audit prints structural failures and examples. It does not mark the data launch-ready.
+
+## Add romanized-user metadata
+
+```bash
+"Alternate direction/.venv/bin/python" -m specialist_rl.romanized \
+  --input specialist_rl/outputs/candidate-v3 \
+  --tokenizer specialist_rl/inputs/tokenizer.json \
+  --output specialist_rl/outputs/candidate-v3-romanized
+```
+
+Only user turns are checked. Tool definitions, system policies, English reasoning, and tool results do not falsely mark a row as romanized.
+
+## Prepare the online training launch
+
+This writes a small manifest, not another dataset copy. It re-audits the real rows and binds their tokenizer:
+
+```bash
+"Alternate direction/.venv/bin/python" -m specialist_rl.rebuild prepare \
+  --input specialist_rl/outputs/candidate-v3-romanized \
+  --tokenizer specialist_rl/inputs/tokenizer.json \
+  --output specialist_rl/outputs/indic-teachers-launch.json
+
+"Alternate direction/.venv/bin/python" -m specialist_rl.teachers plan \
+  --launch-manifest specialist_rl/outputs/indic-teachers-launch.json \
+  --data-root specialist_rl/outputs/candidate-v3-romanized \
+  --output specialist_rl/outputs/indic-teachers-plan.json
+```
+
+On another host, transfer the candidate and manifest, then pass that host's `--data-root`. Hashes and row counts still have to match. `launch_train` additionally requires `--launch-manifest`; it rejects wrong tokenizers, stale artifacts, empty selected pools/modes, incompatible pack lengths, and unsafe resumes before model construction. Each run writes `launch-preflight.json` with the exact arguments, data-manifest hash, and selected bucket counts.
+
+## Optional offline difficulty filtering
+
+Offline filtering is an optimization alternative, not a prerequisite for online GRPO. Pass-rate JSONL records use `{id, passes, samples}` and cover every **train base ID**; held-out rows are never filtered. Off variants inherit their base problem's rate. Counts must be integers with `samples >= 1` and `0 <= passes <= samples`.
+
+```bash
+"Alternate direction/.venv/bin/python" -m specialist_rl.rebuild finalize \
+  --input specialist_rl/outputs/candidate-v3-romanized \
+  --tokenizer specialist_rl/inputs/tokenizer.json \
+  --passrates /external/policy_passrates.jsonl \
+  --teacher-passrates /external/teacher_passrates.jsonl \
+  --output specialist_rl/outputs/launch-v3
+```
+
+Always-solved rows are removed. Every zero-pass row needs a valid teacher record: nonzero teacher reachability rescues it, while zero reachability removes it. Missing evidence, malformed rates, structural errors, or an empty final split stops finalization. Run `prepare` on the resulting offline-filtered candidate to bind its launch manifest.
+
+## Teacher commands and launch wrappers
+
+Generate a command spec without starting training. Use `indic_stem_1p7b`, `indic_language_1p7b`, or `indic_agent_4b`:
+
+```bash
+"Alternate direction/.venv/bin/python" -m specialist_rl.teachers command indic_stem_1p7b \
+  --init /external/models/1p7b-init \
+  --weights /external/checkpoints/final-32k.pt \
+  --tokenizer /external/models/tokenizer.json \
+  --launch-manifest /external/data/indic-teachers-launch.json \
+  --data-root /external/data/candidate-v3-romanized \
+  --run-output /external/runs/indic-stem \
+  --spec-output /external/indic-stem-command.json
+```
+
+The two 1.7B teachers require the final 32k original PyTorch checkpoint. The agent requires the **separate full-vocabulary 4B transplant initialization and original `.pt` weights**, not the 1.7B checkpoint or stock 44,224-row teacher. Converted Hugging Face safetensors are not accepted by the RL `--weights` loader.
+
+Only when the human launches the campaign, execute a verified spec:
+
+```bash
+"Alternate direction/.venv/bin/python" - /external/indic-stem-command.json <<'PY'
+import json, sys
+from specialist_rl.training import train
+with open(sys.argv[1]) as handle:
+    spec = json.load(handle)
+raise SystemExit(train(spec["arguments"]))
+PY
+```
+
+For the hardware gate, use a separate smoke output and append `--max-steps 1 --eval-per-pool 4 --eval-every 1 --checkpoint-every 1`. Then append `--resume --max-steps 2` for the second invocation. This verifies strict checkpoint loading, a real train step, evaluation, checkpoint writing, and resume before the full run. The full teacher specs use all eligible held-out rows (`eval_per_pool=0`) and evaluate/checkpoint every 50 steps. Resume preserves the complete semantic training configuration; only operational time/eval/checkpoint cadence settings may change.
+
+`launch_score` retains the existing `rl_score` arguments and can score unfinalized candidates. `launch_opd` retains the existing OPD arguments and strict teacher/bucket validation; OPD is not part of tonight's specialist-launch verification.
+
+Print the revised teacher configuration:
+
+```bash
+python3 -m specialist_rl.rebuild routes
+```
+
+## Evidence regeneration
+
+`science_evidence.py` accepts `WANTED_URL` (a small JSON ID list), `GATE_GET_URL`, or `WANTED_JSON` and reads packed SFT read-only. `knowledge_evidence.py` accepts `WANTED_URL` and `LANG_NAME`, and reads raw IndicSQuAD records read-only. Their outputs are evidence maps consumed by `rebuild`; they are not model evaluations.
+
+The current full source evidence contains 9,649 science answers and 19,819 IndicSQuAD alignments. The native IF input contains 6,320 train and 80 held-out rows.
+
+## Current status
+
+The real candidate contains **140,329 train rows and 1,751 held-out rows** (142,080 total), with zero structural errors. Romanized annotation completed with zero matches, leaving the prompt bytes unchanged. Whole-file and recorded row hashes were verified before preparation.
+
+All **136 standard-library tests and two alternate-environment runtime integration tests pass**. The runtime tests cover the former reward-recursion bug, repeated patch installation, preflight ordering, command forwarding, and base/off exclusion semantics. Relocation, wrong-tokenizer, stale-hash, malformed-rate, empty-selection, and unsafe-resume cases fail closed.
+
+`outputs/indic-teachers-launch.json` is **training-data ready** under `online_zero_variance`; `release_ready` is false. The verified teacher plan is `outputs/indic-teachers-plan.json`:
+
+| Teacher | Train rows | Held-out rows | Maximum train prompt + cap |
+|---|---:|---:|---:|
+| Indic STEM 1.7B | 33,730 | 464 | 8,687 tokens |
+| Indic Language & Knowledge 1.7B | 34,325 | 435 | 5,817 tokens |
+| Indic Agent 4B | 4,371 | 151 | 6,132 tokens |
+
+All three complete command shapes pass CPU preflight against the real artifacts. The remaining launch-time gates are to supply the verified original checkpoints/model directories and run the intended-GPU one-step/train/resume smoke test. Small per-language/mode evaluation cells remain diagnostic only; they cannot establish production release quality.
+
+No specialist training, additional GPU scoring, paid teacher generation, cloud launch, 32k interruption, or benchmark-instance modification was performed. The local disk is nearly full; do not create another full candidate unnecessarily. Restore the reproducible benchmark/native-IF copies and `.deps` before a full rebuild, not for `prepare`, `audit`, or teacher command generation.
