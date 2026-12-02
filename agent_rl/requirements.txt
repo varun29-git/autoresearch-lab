@@ -1,0 +1,2 @@
+# Add to the existing pinned ROCm runtime using --target, not a global upgrade.
+jsonschema==4.26.0
