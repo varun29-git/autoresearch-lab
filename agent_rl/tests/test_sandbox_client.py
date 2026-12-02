@@ -1,4 +1,4 @@
-"""Transport failures must not replay resets or turn into model rewards."""
+"""Transport retries preserve operation identities and never become model rewards."""
 import json
 import unittest
 from unittest.mock import patch
@@ -33,14 +33,16 @@ class ClientRecovery(unittest.TestCase):
         result=self.client(handler).finalize('episode',3,generated_tokens=12,truncated=False)
         self.assertTrue(result['success']);self.assertEqual(bodies[0],bodies[1])
 
-    def test_uncertain_reset_is_not_replayed(self):
-        calls=[]
+    @patch('agent_rl.sandbox_client.time.sleep')
+    def test_lost_reset_response_replays_identical_idempotency_key(self,_):
+        bodies=[]
         def handler(request):
-            calls.append(request)
-            raise httpx.ReadTimeout('uncertain allocation',request=request)
-        with self.assertRaises(SandboxUnavailable):
-            self.client(handler).reset('task','digest',lang='en',mode='off',policy_version='v')
-        self.assertEqual(len(calls),1)
+            bodies.append(json.loads(request.content))
+            if len(bodies)==1:raise httpx.ReadError('bad file descriptor',request=request)
+            return httpx.Response(200,json={'episode_id':'same-episode'})
+        result=self.client(handler).reset('task','digest',lang='en',mode='off',policy_version='v')
+        self.assertEqual(result['episode_id'],'same-episode')
+        self.assertEqual(bodies[0],bodies[1]);self.assertTrue(bodies[0]['request_id'])
 
     @patch('agent_rl.sandbox_client.time.sleep')
     def test_busy_step_keeps_action_id_and_version(self,_):

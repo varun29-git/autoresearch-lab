@@ -65,6 +65,21 @@ class SandboxContract(unittest.TestCase):
         self.assertEqual(self.client.post(url + '/finalize', json=final).json(), result.json())
         self.assertEqual(self.client.post(url + '/finalize', json=dict(final, generated_tokens=0)).status_code, 409)
 
+    def test_reset_replay_allocates_once_and_rejects_changed_payload(self):
+        first=self.reset(request_id='lost-response').json()
+        self.assertEqual(self.reset(request_id='lost-response').json(),first)
+        self.assertEqual(self.reset(request_id='lost-response',policy_version='different').status_code,409)
+        # Closed sessions leave a short-lived tombstone; the old request ID
+        # cannot silently allocate a new world after cleanup.
+        self.assertEqual(self.client.delete('/v1/episodes/'+first['episode_id']).status_code,200)
+        self.assertEqual(self.reset(request_id='lost-response').status_code,409)
+
+    def test_parallel_reset_replays_return_one_episode(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            values=list(pool.map(lambda _:self.reset(request_id='parallel').json()['episode_id'],range(16)))
+        self.assertEqual(len(set(values)),1)
+
     def test_attempted_unauthorized_write_remains_failure(self):
         key = self.reset().json()['episode_id']
         name = next(t['function']['name'] for t in self.task_tools()

@@ -27,7 +27,8 @@ class SandboxClient:
             timeout=httpx.Timeout(timeout,connect=min(10.,timeout)),
             headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
         self.transport_profile=dict(library='httpx',version=httpx.__version__,pooled_connections=32,
-                                    connection_retries=3,idempotent_request_attempts=3)
+                                    connection_retries=3,idempotent_request_attempts=3,
+                                    idempotent_resets=True)
 
     def request(self, method, path, body=None, *, retry_safe=False):
         import httpx
@@ -52,8 +53,9 @@ class SandboxClient:
 
     def reset(self, task_id, registry_digest, *, lang, mode, policy_version, seed=0):
         body = dict(task_id=task_id, task_registry_digest=registry_digest, seed=seed,
-                    lang=lang, mode=mode, policy_version=policy_version)
-        return self.request('POST', '/v1/episodes/reset', body)
+                    lang=lang, mode=mode, policy_version=policy_version,
+                    request_id=uuid.uuid4().hex)
+        return self.request('POST', '/v1/episodes/reset', body,retry_safe=True)
 
     def step(self, episode_id, version, tool_call, *, action_id=None):
         # Retry the identical request after a lost response. The server checks

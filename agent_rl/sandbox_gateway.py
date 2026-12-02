@@ -52,7 +52,7 @@ def create_app(registry, tokens, *, code_runner=None, max_sessions=128, ttl=1800
         raise ValueError('nonempty registry and distinct role credentials required')
     if any(len(token) < 32 for token in tokens.values()):
         raise ValueError('short credential')
-    sessions, catalog_lock = {}, threading.RLock()
+    sessions, reset_receipts, catalog_lock = {}, {}, threading.RLock()
     boot = secrets.token_hex(16)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -90,13 +90,18 @@ def create_app(registry, tokens, *, code_runner=None, max_sessions=128, ttl=1800
         return dict(schema='agent_environment_handoff_v1', boot_id=boot,
                     task_registry_digest=registry_digest, tracks=['customer_service'],
                     thinking_modes=['off', 'low', 'high'], code_check=code_runner is not None,
+                    idempotent_reset=True,
                     freeform_customer_language_qualified=False,
                     execution_profile='networkless_gvisor' if code_runner else None)
 
     @app.post('/v1/episodes/reset')
     async def reset(request: Request):
         body = await request.json()
-        fields(body, ['task_id', 'task_registry_digest', 'seed', 'lang', 'mode', 'policy_version'])
+        fields(body, ['task_id', 'task_registry_digest', 'seed', 'lang', 'mode', 'policy_version'],
+               ['request_id'])
+        request_id = body.get('request_id')
+        if request_id is not None and (not isinstance(request_id,str) or not 1 <= len(request_id) <= 128):
+            raise HTTPException(422, 'invalid_reset_request_id')
         if body['task_registry_digest'] != registry_digest:
             raise HTTPException(409, 'task_registry_changed')
         task = tasks.get(body['task_id'])
@@ -107,16 +112,33 @@ def create_app(registry, tokens, *, code_runner=None, max_sessions=128, ttl=1800
                 or not isinstance(body['policy_version'], str) or not body['policy_version']):
             raise HTTPException(422, 'task_contract_mismatch')
         with catalog_lock:
+            now = time.monotonic()
             for key in list(sessions):
-                if time.monotonic() - sessions[key].touched > ttl:
+                if now - sessions[key].touched > ttl:
                     del sessions[key]
+            for key in list(reset_receipts):
+                if now - reset_receipts[key][2] > ttl:
+                    del reset_receipts[key]
+            reset_key = (request.state.role,request_id)
+            serialized = canonical(body)
+            if request_id is not None and reset_key in reset_receipts:
+                previous, receipt, _ = reset_receipts[reset_key]
+                if serialized != previous:
+                    raise HTTPException(409, 'reset_request_id_conflict')
+                if receipt['episode_id'] not in sessions:
+                    raise HTTPException(409, 'reset_episode_closed')
+                sessions[receipt['episode_id']].touched = now
+                return receipt
             if len(sessions) >= max_sessions:
                 raise HTTPException(429, 'session_capacity')
             world = World(task)
             key = secrets.token_hex(24)
             sessions[key] = Episode(world, request.state.role, body['mode'], body['policy_version'])
-        return dict(episode_id=key, messages=world.messages(), tools=world.tools,
-                    environment_digest=registry_digest, observable_state_version=0, boot_id=boot)
+            receipt = dict(episode_id=key, messages=world.messages(), tools=world.tools,
+                           environment_digest=registry_digest, observable_state_version=0, boot_id=boot)
+            if request_id is not None:
+                reset_receipts[reset_key] = (serialized,receipt,now)
+            return receipt
 
     @app.post('/v1/episodes/{episode_id}/step')
     async def step(episode_id: str, request: Request):
