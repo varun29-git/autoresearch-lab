@@ -53,6 +53,12 @@ boundaries and operator stops regardless of the interval. An interrupted phase
 must checkpoint and return an interruption status without marking itself complete.
 A scheduling-only resume fork requires its archived parent manifest, unchanged
 data/model/deadlines and an explicit lineage record; ordinary resume stays strict.
+The named refund-eligibility observation correction additionally proves identical
+assistant gold targets, task worlds and splits, then rebaselines evaluation under
+the corrected backend. Expired/refunded orders must report zero refundable amount.
+After at least 100 RL updates, a sustained perfect sampled-success streak plus a
+clean greedy gate can end this initial environment early; the twelve-hour window
+is a ceiling, not a requirement to keep optimizing solved synthetic tasks.
 
 All data, run manifests, results and checkpoints stay outside Git. BFCL/Tau2
 scores, general dialogue quality, Indic fluency and production readiness remain

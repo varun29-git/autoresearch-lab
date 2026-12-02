@@ -285,8 +285,10 @@ class World:
             if s['kind'] == 'missing_id' and 'record_id' not in self.requested_fields:
                 return self.fail('record_id_not_supplied', True)
             self.read = True
+            refund_eligible=s['domain']=='retail' and s['age_days']<=s['days'] and not self.refunded
             return dict(ok=True, record_id=s['record'], customer_id=s['customer'], age_days=s['age_days'],
-                        paid_amount_minor=s['amount_minor'], refundable_amount_minor=s['amount_minor']*s['refund_percent']//100,
+                        paid_amount_minor=s['amount_minor'], refund_eligible=refund_eligible,
+                        refundable_amount_minor=s['amount_minor']*s['refund_percent']//100 if refund_eligible else 0,
                         refunded=self.refunded, current_plan=self.plan,
                         policy_version=s['policy_version'])
         if name == 'transfer_to_human':

@@ -4,6 +4,17 @@ from agent_rl.packing import pack
 
 
 class SchedulingForkTests(unittest.TestCase):
+    def test_orphan_cleanup_keeps_committed_checkpoints_and_other_files(self):
+        import tempfile
+        from pathlib import Path
+        from agent_rl.train import cleanup_orphans
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for name in ('ckpt-000010.pt','ckpt-000011.tmp','model-best.tmp','other.tmp'):(root/name).write_bytes(b'data')
+            removed=cleanup_orphans(root,root/'shared.lock')
+            self.assertEqual({r['file'] for r in removed},{'ckpt-000011.tmp','model-best.tmp'})
+            self.assertTrue((root/'ckpt-000010.pt').exists());self.assertTrue((root/'other.tmp').exists())
+
     def test_scoped_fork_preserves_counters_and_rejects_deadline_or_data_changes(self):
         import tempfile,json,hashlib
         from pathlib import Path

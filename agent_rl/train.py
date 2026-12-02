@@ -19,6 +19,33 @@ def load_rows(path):
     with Path(path).open() as f:return [json.loads(line) for line in f if line.strip()]
 
 
+def masked_signature(path):
+    """Gold targets and sampling/split identity, independent of tool observations."""
+    from agent_rl.prepare import canonical
+    h=hashlib.sha256()
+    for r in load_rows(path):
+        value=[r[k] for k in ('id','lang','family','source','category','verified','mode')]
+        value.append([r['ids'][lo:hi] for lo,hi in r['loss_spans']])
+        h.update(canonical(value).encode());h.update(b'\n')
+    return h.hexdigest()
+
+
+def cleanup_orphans(output,lock_path):
+    """Only this trainer's incomplete atomic-save files, with no writer active."""
+    from specialist_rl.checkpoint_io import checkpoint_lock
+    output=Path(output);removed=[]
+    with checkpoint_lock(lock_path):
+        paths=list(output.glob('ckpt-[0-9][0-9][0-9][0-9][0-9][0-9].tmp'))
+        paths += [output/name for name in ('model-sft.tmp','model-best.tmp')]
+        for p in paths:
+            if p.is_symlink():raise RuntimeError('unexpected checkpoint temporary symlink')
+            if not p.exists():continue
+            removed.append({'file':p.name,'bytes':p.stat().st_size});p.unlink()
+        if removed:
+            with (output/'orphan-cleanup.jsonl').open('a') as f:f.write(json.dumps({'time':time.time(),'removed':removed})+'\n')
+    return removed
+
+
 def adopt_resume(state,config,policy_hash):
     """Explicit, archived scheduling fork; data, model and deadlines stay fixed."""
     if state['policy_hash']==policy_hash:return state
@@ -33,16 +60,30 @@ def adopt_resume(state,config,policy_hash):
     allowed={'source_hashes','source_commit','sft_eval_every','rl_eval_every','checkpoint_every',
              'checkpoint_min_seconds','checkpoint_max_seconds','sft_max_steps','resume_parent_config',
              'resume_parent_config_sha256','resume_parent_policy_hash','resume_change'}
+    correction=config.get('resume_environment_correction')
+    if correction:
+        if correction!='refund_eligibility_observation_v1':raise ValueError('unknown environment correction')
+        allowed|={'data','resume_environment_correction'}
+        old_data=Path(parent['data']);new_data=Path(config['data'])
+        for name in ('rl-train.jsonl','rl-monitor.jsonl','rl-final.jsonl'):
+            if sha(old_data/name)!=sha(new_data/name):raise ValueError('eligibility correction changed task worlds')
+        for name in ('sft-train.jsonl','sft-monitor.jsonl'):
+            if masked_signature(old_data/name)!=masked_signature(new_data/name):
+                raise ValueError('eligibility correction changed assistant golds or splits')
     if any(parent.get(k)!=config.get(k) for k in (set(parent)|set(config))-allowed):
         raise ValueError('scheduling fork changed an immutable campaign field')
     for path in set(parent['source_hashes'])|set(config['source_hashes']):
         if parent['source_hashes'].get(path)==config['source_hashes'].get(path):continue
-        if not (path.endswith('/agent_rl/train.py') or '/agent_rl/tests/' in path):
+        if not (path.endswith('/agent_rl/train.py') or '/agent_rl/tests/' in path
+                or correction and path.endswith('/agent_rl/environment.py')):
             raise ValueError('scheduling fork changed model/environment source')
     new=copy.deepcopy(state)
     new.setdefault('phase_forks',[]).append({'parent_policy_hash':parent_hash,'policy_hash':policy_hash,
                 'at_step':state['step'],'reason':config['resume_change']})
     new['policy_hash']=policy_hash
+    if correction:
+        new.setdefault('prior_environment_evaluations',[]).append({'policy_hash':parent_hash,'best':copy.deepcopy(state.get('best',{}))})
+        new['needs_rebaseline']=True
     return new
 
 
@@ -106,6 +147,7 @@ def main():
     os.environ['CI1_CHECKPOINT_LOCK']=config['checkpoint_lock']
     os.environ['CI1_CHECKPOINT_RESERVE_BYTES']=str(config['reserve_bytes'])
     os.environ['CI1_CHECKPOINT_BUFFER_BYTES']=str(config['buffer_bytes'])
+    cleanup_orphans(output,config['checkpoint_lock'])
     from specialist_rl.recovery_entry import constrain_crash_artifacts
     constrain_crash_artifacts()
     import numpy as np
@@ -220,7 +262,8 @@ def main():
         result=evaluate(config.get('final_episodes',192),final=True)
         write_json_atomic(output/'final-evaluation.json',{'policy_hash':policy_hash,'report':result,'counts':state['counts']})
         return 0
-    initial=evaluate(8 if a.phase=='acceptance' else 96) if not same_phase else None
+    rebaseline=state.pop('needs_rebaseline',False)
+    initial=evaluate(8 if a.phase=='acceptance' else 96) if not same_phase or rebaseline else None
     if initial is not None:
         state['strikes']=0;state['restores']=0;state['lr_scale']=1.
         state['best'][a.phase]={'step':state['step'],'report':initial}
@@ -256,6 +299,8 @@ def main():
             stats=report_episodes(generated)
             stats['rl_decisions']=len(records);stats['mixed_outcome_groups']=sum(
                 any(r['success'] for r in generated[i*group:(i+1)*group]) and not all(r['success'] for r in generated[i*group:(i+1)*group]) for i in range(len(chosen)))
+            perfect=stats['success']==1 and not stats['critical_episodes'] and not stats['mixed_outcome_groups']
+            state['solved_streak']=state.get('solved_streak',0)+1 if perfect else 0
             for key,value in {'episodes':len(generated),'successful_episodes':sum(r['success'] for r in generated),
                               'sampled_assistant_tokens':sum(r['tokens'] for r in generated),'rl_decisions':len(records)}.items():
                 state['counts'][key]=state['counts'].get(key,0)+value
@@ -310,6 +355,8 @@ def main():
             if a.phase=='sft' and phase_step>=500 and evaluation['success']>=.9 and not evaluation['critical_episodes'] and all(
                     r['success']>=.75 for r in evaluation['languages'].values()) and healthy:
                 log({'event':'sft_qualification_converged','step':state['step']});break
+            if a.phase=='rl' and phase_step>=100 and state.get('solved_streak',0)>=20 and evaluation['success']>=.95 and not evaluation['critical_episodes'] and healthy:
+                log({'event':'initial_environment_converged','step':state['step'],'solved_sampled_group_streak':state['solved_streak']});break
         since_checkpoint=time.time()-last_checkpoint
         if ((phase_step%config.get('checkpoint_every',20)==0 and since_checkpoint>=config.get('checkpoint_min_seconds',0))
                 or since_checkpoint>=config.get('checkpoint_max_seconds',600)):

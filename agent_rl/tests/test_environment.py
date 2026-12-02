@@ -58,6 +58,15 @@ class EnvironmentTests(unittest.TestCase):
         self.assertGreater(w.result(200000)['reward'],World(s).result(0)['reward'])
         self.assertFalse(w.result(0,truncated=True)['success'])
 
+    def test_expired_refund_observation_agrees_with_enforced_policy(self):
+        for split in ('train','monitor','final'):
+            s=scenario(1,'en',split);w=World(s)
+            for name,args in oracle_calls(s)[:-1]:result=w.execute(name,args)
+            self.assertEqual(result['refundable_amount_minor'],0)
+            self.assertFalse(result['refund_eligible'])
+            args={'customer_id':s['customer'],'record_id':s['record'],'amount_minor':0,'operation_id':'x'}
+            self.assertEqual(w.execute('process_refund',args)['error'],'refund_policy_violation')
+
     def test_strict_parser_rejects_extra_prose_duplicate_keys_and_forgery(self):
         valid='<tool_call>verify_customer<arg_key>code</arg_key><arg_value>123456</arg_value></tool_call>'
         self.assertEqual(strict_calls(valid)[0]['arguments']['code'],123456)
