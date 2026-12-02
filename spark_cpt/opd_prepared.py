@@ -59,7 +59,7 @@ class PreparedOPDRun(Run):
         self.state['mode_targets'] = {b: dict.fromkeys(self.mode_shares, 0) for b in BUCKETS}
         self.state['agent_objective_targets'] = {m:{} for m in self.mode_shares}
         self.state['native_language_targets'] = {m:dict.fromkeys(('hi','bn','ta','te','kn','mr','gu'),0) for m in self.mode_shares}
-        self.state['source_group_targets'] = {b:{m:{} for m in self.mode_shares} for b in ('math','science')}
+        self.state['source_group_targets'] = {b:{m:{} for m in self.mode_shares} for b in ('math','science','agentic_customer_service')}
         self.stop_requested = False
 
     def load_prepared(self, paths):
@@ -114,6 +114,7 @@ class PreparedOPDRun(Run):
     def _source_group(bucket, row):
         if bucket == 'math':return 'foundation' if row.get('source') == 'openai/gsm8k' else 'advanced'
         if bucket == 'science':return 'grounded' if row.get('evidence_conditioned') else 'closed_book'
+        if bucket == 'agentic_customer_service':return 'instructions' if row.get('instruction_prefix') else 'reference_conversation'
         return None
 
     def _draw_prepared(self, bucket, mode, count, objective=None, lang=None, source_group=None):
@@ -155,6 +156,10 @@ class PreparedOPDRun(Run):
                           else dict(foundation=.3,advanced=.7)) if bucket == 'math' else dict(grounded=.5,closed_book=.5)
                 counters = self.state['source_group_targets'][bucket][mode]
                 source_group = min((g for g in shares if g in groups),key=lambda g:counters.get(g,0)/shares[g])
+        elif bucket == 'agentic_customer_service' and objective == 'opd':
+            groups={self._source_group(bucket,r) for r in self.prepared[bucket][mode] if r['objective']=='opd'}
+            counters=self.state['source_group_targets'][bucket][mode]
+            source_group=min(sorted(groups),key=lambda g:counters.get(g,0))
         self._wave_source_group = source_group
         items = self._draw_prepared(bucket, mode, count, objective, native_lang, source_group)
         if bucket == 'indic_retention':
@@ -226,7 +231,7 @@ class PreparedOPDRun(Run):
             mode_targets[bucket][mode] += int(targets)
             if bucket == 'indic_retention':
                 self.state['native_language_targets'][mode][self._native_language] += int(targets)
-            if bucket in ('math','science') and self._wave_source_group is not None:
+            if bucket in self.state['source_group_targets'] and self._wave_source_group is not None:
                 counters = self.state['source_group_targets'][bucket][mode]
                 counters[self._wave_source_group] = counters.get(self._wave_source_group,0)+int(targets)
             if bucket=='agentic_customer_service':

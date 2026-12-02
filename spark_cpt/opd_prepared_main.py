@@ -14,7 +14,7 @@ import torch
 
 from agent_rl.protocol import Template
 from agent_rl.sandbox_client import SandboxClient
-from spark_cpt.opd_checkpoint import restore_exact, save_exact
+from spark_cpt.opd_checkpoint import restore_exact, restore_forward_fork, save_exact, link_best_checkpoint
 from spark_cpt.opd_objective import SharedSupport
 from spark_cpt.opd_prepared import PreparedOPDRun
 from spark_cpt.opd_monitor import select_rows, instruction_rows, evaluate as monitor_evaluate, regression
@@ -23,7 +23,6 @@ from spark_cpt.rl_train import Dist, EOS, PAD, save
 from spark_cpt.rollout import Sampler
 from spark_cpt.train import build_model, build_optimizer
 from terminus.hashing import file_sha256
-from specialist_rl.checkpoint_io import protected_save
 
 
 def arguments(argv=None):
@@ -38,6 +37,8 @@ def arguments(argv=None):
     parser.add_argument("--support", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--fork-from")
+    parser.add_argument("--fork-sha256")
     parser.add_argument("--sandbox-endpoint")
     parser.add_argument("--sandbox-token")
     parser.add_argument("--sandbox-ca")
@@ -72,6 +73,7 @@ def arguments(argv=None):
     parser.add_argument("--activation-checkpointing", action="store_true")
     parser.add_argument("--reserve-gib", type=int, default=440)
     args = parser.parse_args(argv)
+    if bool(args.fork_from)!=bool(args.fork_sha256):parser.error('fork path and hash must be provided together')
     if args.portable:
         args.precision = "bf16"
     if args.deadline:
@@ -108,6 +110,9 @@ def validate_inputs(args, receipt, support):
     for path in required:
         if path not in identities or file_sha256(path) != identities[path]['sha256']:
             raise ValueError('model content differs from pinned identity: '+path)
+    resumed_exact = getattr(args,'resume',False) and any(Path(args.output).glob('ckpt-????????.pt'))
+    if getattr(args,'fork_from',None) and not resumed_exact and file_sha256(args.fork_from)!=args.fork_sha256:
+        raise ValueError('forward-fork checkpoint hash differs')
     return {path: identities[path]['sha256'] for path in required}
 
 
@@ -144,7 +149,7 @@ def main(argv=None):
     model, recipe = build_model(args, args.pack_length + 8)
     reference, _ = build_model(args, 32768, path=args.init)
     teacher, _ = build_model(args, args.pack_length + 8, path=args.teacher_init)
-    source = checkpoints[-1] if checkpoints else Path(args.weights)
+    source = checkpoints[-1] if checkpoints else Path(args.fork_from or args.weights)
     if not checkpoints:
         loaded = torch.load(source, map_location="cpu", mmap=True, weights_only=False)
         model.load_state_dict(loaded["model"], strict=True)
@@ -206,6 +211,8 @@ def main(argv=None):
         contract_path.write_text(json.dumps(contract, indent=2, default=str))
     if checkpoints:
         restore_exact(run, checkpoints[-1], contract_sha256=contract["contract_sha256"])
+    elif args.fork_from:
+        restore_forward_fork(run,args.fork_from,expected_sha256=args.fork_sha256)
     stop = []
     def request_stop(sig, _):
         stop.append(signal.Signals(sig).name)
@@ -250,12 +257,12 @@ def main(argv=None):
         log({"event": "eval", "step": run.state["step"], "verdict": verdict, "report": report})
         if comparison:
             log(dict(event='selection_comparison', step=state['step'], **comparison))
-        if verdict == "best" and primary:
-            protected_save(save, output / "best-training-state.pt",
-                           {"model": model.state_dict(), "optimizer": optimizer.state_dict(),
-                            "state": dict(run.state), "eval": report},
-                           lock_path=output.parent/'.checkpoint.lock',
-                           reserve_bytes=args.reserve_gib*2**30, buffer_bytes=4*2**30)
+        if verdict == 'best':
+            run.state['seconds'] = time.time()-started
+            checkpoint()
+            if primary:
+                link_best_checkpoint(output/f'ckpt-{run.state["step"]:08d}.pt',
+                    output/'best-training-state.pt',lock_path=output.parent/'.checkpoint.lock')
         if verdict == "restore":
             dist.barrier()
             best = torch.load(output / "best-training-state.pt", map_location='cpu', mmap=True, weights_only=False)

@@ -7,6 +7,8 @@ volume reserve is never reduced to make a checkpoint fit.
 from __future__ import annotations
 
 import copy
+import os
+from pathlib import Path
 import random
 import shutil
 
@@ -15,6 +17,7 @@ import torch
 
 from specialist_rl.checkpoint_io import checkpoint_lock, storage_bytes, CheckpointSpaceError
 from spark_cpt.train import save as atomic_save
+from terminus.hashing import file_sha256
 
 
 def rank_rng(device):
@@ -28,6 +31,22 @@ def restore_rng(state, device):
     torch.set_rng_state(state['torch'].cpu())
     if device.type == 'cuda':
         torch.cuda.set_rng_state(state['device'].cpu(), device)
+
+
+def link_best_checkpoint(source, destination, *, lock_path):
+    """Pin an exact checkpoint inode as best, without a second tensor write."""
+    source,destination=Path(source),Path(destination)
+    with checkpoint_lock(lock_path):
+        if source.is_symlink() or not source.is_file() or destination.is_symlink():
+            raise ValueError('best checkpoint must be a regular local file')
+        if destination.exists() and os.path.samefile(source,destination):return
+        temporary=destination.with_suffix('.link.tmp')
+        if temporary.exists():temporary.unlink()
+        os.link(source,temporary)
+        os.replace(temporary,destination)
+        descriptor=os.open(destination.parent,os.O_RDONLY)
+        try:os.fsync(descriptor)
+        finally:os.close(descriptor)
 
 
 def save_exact(run, *, contract_sha256, lock_path, reserve_bytes, buffer_bytes,
@@ -86,3 +105,30 @@ def restore_exact(run, path, *, contract_sha256):
     # Restore after model/optimizer allocation, immediately before the next draw.
     restore_rng(states[run.dist.rank]['rng'], run.device)
     return payload.get('controller_state')
+
+
+def restore_forward_fork(run, path, *, expected_sha256):
+    """Carry exact weights/moments and exposure ledger into declared new data.
+
+    This is a forward-only data fork, not an exact cursor resume: the new
+    catalog starts a new draw order and establishes its own fixed monitor.
+    """
+    if file_sha256(path) != expected_sha256:raise ValueError('fork checkpoint content changed')
+    payload=torch.load(path,map_location='cpu',mmap=True,weights_only=False)
+    if (payload.get('schema')!='prepared_opd_exact_checkpoint_v1'
+            or payload['support_sha256']!=run.support.sha256 or payload['world_size']!=run.dist.world):
+        raise ValueError('incompatible forward fork model support or world')
+    if [r['rank'] for r in payload['rank_states']]!=list(range(run.dist.world)):
+        raise ValueError('missing fork rank state')
+    defaults=copy.deepcopy(run.state)
+    run.model.load_state_dict(payload['model'],strict=True)
+    run.opt.load_state_dict(payload['optimizer'])
+    run.state.update(payload['run_state'])
+    for bucket,modes in defaults.get('source_group_targets',{}).items():
+        run.state.setdefault('source_group_targets',{}).setdefault(bucket,modes)
+    run.state.update(cursor={},baseline=None,best=None,strikes=0,restores=0,
+        forward_fork_parent=dict(path=str(path),sha256=expected_sha256,step=payload['run_state']['step'],
+            contract_sha256=payload['contract_sha256'],draw_order_reset=True,
+            weights_and_moments_preserved=True,exposure_ledger_preserved=True))
+    run.state.pop('best_report',None)
+    restore_rng(payload['rank_states'][run.dist.rank]['rng'],run.device)

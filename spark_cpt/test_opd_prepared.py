@@ -11,7 +11,8 @@ import unittest
 import torch
 
 from spark_cpt.opd_budget import BUCKETS
-from spark_cpt.opd_checkpoint import save_exact, restore_exact
+from spark_cpt.opd_checkpoint import save_exact, restore_exact, restore_forward_fork, link_best_checkpoint
+from terminus.hashing import file_sha256
 from spark_cpt.opd_objective import SharedSupport
 from spark_cpt.opd_prepared import PreparedOPDRun
 from spark_cpt.rl_train import Dist
@@ -45,6 +46,35 @@ class Probe(PreparedOPDRun):
 
 
 class PreparedUpdate(unittest.TestCase):
+    def test_forward_data_fork_keeps_fp32_moments_and_exposure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model=Toy(4);opt=torch.optim.AdamW(model.parameters(),lr=.001)
+            model.tok_embeddings.weight.sum().backward();opt.step()
+            support=SharedSupport(tuple(range(8)),(1,3),'a'*64,'b'*64)
+            original=model.tok_embeddings.weight.detach().clone()
+            moment=next(iter(opt.state.values()))['exp_avg'].clone()
+            state=dict(step=17,cursor={'old':9},baseline={'old':True},best={'step':16},
+                target_budget={'targets':{'math':123}},seconds=50.,source_group_targets={'math':{'off':{'foundation':12}}})
+            run=SimpleNamespace(model=model,opt=opt,support=support,state=state,out=Path(tmp),
+                                dist=Dist(),device=torch.device('cpu'))
+            saved=save_exact(run,contract_sha256='c'*64,lock_path=Path(tmp)/'.lock',reserve_bytes=0,buffer_bytes=0)
+            best=Path(tmp)/'best-training-state.pt'
+            link_best_checkpoint(saved['path'],best,lock_path=Path(tmp)/'.lock')
+            self.assertEqual(best.stat().st_ino,Path(saved['path']).stat().st_ino)
+            with torch.no_grad():model.tok_embeddings.weight.add_(7)
+            opt.state.clear()
+            run.state={'step':0,'source_group_targets':{'agentic_customer_service':{'off':{}}}}
+            restore_forward_fork(run,saved['path'],expected_sha256=file_sha256(saved['path']))
+            torch.testing.assert_close(model.tok_embeddings.weight,original,rtol=0,atol=0)
+            torch.testing.assert_close(next(iter(opt.state.values()))['exp_avg'],moment,rtol=0,atol=0)
+            self.assertEqual(run.state['target_budget']['targets']['math'],123)
+            self.assertEqual(run.state['seconds'],50.)
+            self.assertEqual(run.state['cursor'],{})
+            self.assertIsNone(run.state['baseline'])
+            self.assertIn('agentic_customer_service',run.state['source_group_targets'])
+            Path(saved['path']).unlink()
+            self.assertTrue(best.is_file())
+
     def test_update_ledger_and_exact_checkpoint_resume(self):
         torch.manual_seed(49)
         support = SharedSupport(tuple(range(8)), (1, 3, 4, 5, 6, 7), 'a'*64, 'b'*64)

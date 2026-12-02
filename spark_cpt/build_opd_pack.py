@@ -112,6 +112,16 @@ def build(a):
         for split in ('train','monitor'):
             with Path(a.retention, 'indic-retention-'+split+'.jsonl').open() as source:
                 for line in source:emit(json.loads(line))
+        if getattr(a,'instructions',None):
+            directory=Path(a.instructions);instruction_receipt=directory/'receipt.json'
+            qualified=json.loads(instruction_receipt.read_text())
+            path=directory/'train.jsonl'
+            if sha(path)!=qualified['files']['train']['sha256']:raise ValueError('instruction intake changed')
+            for source_path,expected in qualified['source_hashes'].items():
+                if sha(source_path)!=expected:raise ValueError('instruction source changed')
+            qualified_inputs.extend([path,instruction_receipt])
+            with path.open() as source:
+                for line in source:emit(json.loads(line))
         for split in families:
             with Path(a.agent,'rl-'+split+'.jsonl').open() as source:
                 for line in source:
@@ -169,6 +179,7 @@ def main():
     p=argparse.ArgumentParser()
     for n in ('parents','code','retention','agent','hard-index','support','template','tokenizer','output'):p.add_argument('--'+n,required=True)
     p.add_argument('--extra-code', nargs='*', default=[])
+    p.add_argument('--instructions')
     p.add_argument('--bench-roots',nargs='+',required=True);a=p.parse_args();return 0 if build(a) else 2
 
 
