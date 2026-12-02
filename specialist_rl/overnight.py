@@ -47,6 +47,12 @@ def install(config, policy_hash):
     from specialist_rl.readiness import write_json_atomic
 
     training.install()
+    if config.get('sampler_profile') in ('torch_no_graph', 'torch_graph'):
+        original_sampler=base.Sampler
+        def reference_sampler(*args, **kwargs):
+            kwargs.update(fast=True, graphs=config['sampler_profile']=='torch_graph', kernels=False)
+            return original_sampler(*args, **kwargs)
+        base.Sampler=reference_sampler
     previous_correctness = base.correctness
     previous_save = base.save
 

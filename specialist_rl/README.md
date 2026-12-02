@@ -254,6 +254,21 @@ heldout loader preserves quarantine exclusions and can keep legacy monitoring
 families out of its final reserved fold. This supplies arithmetic foundations;
 improvement on the original math problems must still be measured separately.
 
+Recovery from a GPU fault must also constrain crash artifacts outside the
+checkpoint writer. `recovery_entry.py` sets ROCr's
+`HSA_DISABLE_COREDUMP_ON_EXCEPTION=1`, routes the dump pattern to `/dev/null`,
+sets the inherited CPU core limit to zero, and optionally verifies that the
+container root mount is read-only before importing GPU code. The cached ROCr
+binary must actually support the selected variable. Working files/caches use
+the project mount; temporary storage is separately bounded. A CPU-only helper
+must request and limit `amd.com/gpu` to zero explicitly because cluster defaults
+may otherwise allocate GPUs. Recovery may select BF16 training and a
+`torch_graph` sampler profile: PyTorch graph replay with custom Triton decode
+kernels disabled. `torch_no_graph` additionally disables graph replay but needs
+its own throughput measurement. These are explicit new runtime contracts;
+neither containment nor a successful update diagnoses or proves removal of
+the original hardware/kernel fault.
+
 Print the revised teacher configuration:
 
 ```bash
