@@ -41,8 +41,11 @@ or public benchmark claims. Final worlds are excluded from model selection.
 `campaign.py` enforces fixed absolute SFT/RL/hard deadlines, monitors progress and
 keeps the phases inside one twelve-hour window. A Kubernetes Job can provide a
 single bounded retry if its pod is evicted. It never extends the original deadline
-on resume. ROCr crash containment and a read-only root are required. Checkpoints
-share the STEM checkpoint lock, eviction floor and extra headroom. Source,
+on resume. ROCr crash containment and a read-only root are required.
+Use AITER's supported `AITER_ROOT_DIR` plus explicit Torch/Triton cache directories
+on the project volume; its import otherwise creates a directory under the user
+home even when compiled kernels are already cached elsewhere.
+Checkpoints share the STEM checkpoint lock, eviction floor and extra headroom. Source,
 dependency, tokenizer, template and data hashes belong in the external launch
 manifest. Checkpoint pruning happens only after an atomic replacement commits.
 
