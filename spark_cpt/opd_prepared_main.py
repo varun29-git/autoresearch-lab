@@ -1,0 +1,313 @@
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import time
+from types import SimpleNamespace
+
+import torch
+
+from agent_rl.protocol import Template
+from agent_rl.sandbox_client import SandboxClient
+from spark_cpt.opd_checkpoint import restore_exact, save_exact
+from spark_cpt.opd_objective import SharedSupport
+from spark_cpt.opd_prepared import PreparedOPDRun
+from spark_cpt.opd_monitor import select_rows, instruction_rows, evaluate as monitor_evaluate, regression
+from spark_cpt.opd_objective import supported_sampler
+from spark_cpt.rl_train import Dist, EOS, PAD, save
+from spark_cpt.rollout import Sampler
+from spark_cpt.train import build_model, build_optimizer
+from terminus.hashing import file_sha256
+from specialist_rl.checkpoint_io import protected_save
+
+
+def arguments(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--init", required=True)
+    parser.add_argument("--weights", required=True)
+    parser.add_argument("--teacher-init", required=True)
+    parser.add_argument("--tokenizer", required=True)
+    parser.add_argument("--train", required=True)
+    parser.add_argument("--monitor-file", required=True)
+    parser.add_argument("--receipt", required=True)
+    parser.add_argument("--support", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--sandbox-endpoint")
+    parser.add_argument("--sandbox-token")
+    parser.add_argument("--sandbox-ca")
+    parser.add_argument("--sandbox-monitor-token")
+    parser.add_argument("--identities", required=True)
+    parser.add_argument("--id-map", required=True)
+    parser.add_argument("--instruction-monitor", nargs='*', default=[])
+    parser.add_argument("--prompts-per-rank", type=int, default=64)
+    parser.add_argument("--agent-prompts-per-rank", type=int, default=24)
+    parser.add_argument("--samples", type=int, default=2)
+    parser.add_argument("--rollout-rows", type=int, default=128)
+    parser.add_argument("--prefill-tokens", type=int, default=32768)
+    parser.add_argument("--update-targets", type=int, default=262144)
+    parser.add_argument("--max-waves", type=int, default=8)
+    parser.add_argument("--microbatch", type=int, default=2)
+    parser.add_argument("--pack-length", type=int, default=16384)
+    parser.add_argument("--temperature", type=float, default=1.0)
+    parser.add_argument("--lr", type=float, default=1e-6)
+    parser.add_argument("--warmup-steps", type=int, default=10)
+    parser.add_argument("--weight-decay", type=float, default=0.0)
+    parser.add_argument("--grad-clip", type=float, default=1.0)
+    parser.add_argument("--max-steps", type=int, default=100000)
+    parser.add_argument("--hours", type=float, default=22.0)
+    parser.add_argument("--deadline")
+    parser.add_argument("--eval-every", type=int, default=20)
+    parser.add_argument("--eval-per-pool", type=int, default=36)
+    parser.add_argument("--checkpoint-every", type=int, default=20)
+    parser.add_argument("--drop", type=float, default=0.03)
+    parser.add_argument("--seed", default="prepared-opd-v2")
+    parser.add_argument("--precision", choices=("fp8", "bf16"), default="fp8")
+    parser.add_argument("--portable", action="store_true")
+    parser.add_argument("--activation-checkpointing", action="store_true")
+    parser.add_argument("--reserve-gib", type=int, default=440)
+    args = parser.parse_args(argv)
+    if args.portable:
+        args.precision = "bf16"
+    if args.deadline:
+        from datetime import datetime
+        args.deadline = datetime.fromisoformat(args.deadline.replace("Z", "+00:00")).timestamp()
+    args.group = args.samples
+    args.langs = ""
+    args.modes = {}
+    args.kl = 0.0
+    args.qat = False
+    return args
+
+
+def shared_support(path):
+    document = json.loads(Path(path).read_text())
+    return SharedSupport(tuple(document["input_ids"]), tuple(document["generation_ids"]),
+                         document["tokenizer_sha256"], document["id_map_sha256"])
+
+
+def validate_inputs(args, receipt, support):
+    if file_sha256(args.tokenizer) != support.tokenizer_sha256:
+        raise ValueError('tokenizer differs from shared-support contract')
+    if file_sha256(args.id_map) != support.id_map_sha256:
+        raise ValueError('ID map differs from shared-support contract')
+    for name, path in [('train', args.train), ('monitor', args.monitor_file)]:
+        expected = receipt['files'][name]['sha256']
+        if file_sha256(path) != expected:
+            raise ValueError(name+' content differs from admitted receipt')
+    for path, expected in receipt.get('source_hashes', {}).items():
+        if file_sha256(path) != expected:
+            raise ValueError('prepared source changed after pack admission: '+path)
+    identities = json.loads(Path(args.identities).read_text())
+    required = [args.weights, str(Path(args.teacher_init)/'model.safetensors')]
+    for path in required:
+        if path not in identities or file_sha256(path) != identities[path]['sha256']:
+            raise ValueError('model content differs from pinned identity: '+path)
+    return {path: identities[path]['sha256'] for path in required}
+
+
+def main(argv=None):
+    args = arguments(argv)
+    if torch.cuda.is_available():
+        torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", 0)))
+    dist = Dist()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    output = Path(args.output)
+    primary = dist.rank == 0
+    if primary:
+        output.mkdir(parents=True, exist_ok=True)
+    receipt = json.loads(Path(args.receipt).read_text())
+    if not receipt.get("admitted"):
+        raise ValueError("prepared OPD pack is not admitted")
+    checkpoints = sorted(output.glob("ckpt-????????.pt"))
+    if checkpoints and not args.resume:
+        raise ValueError("output contains exact checkpoints; pass --resume")
+    support = shared_support(args.support)
+    identities = [None]
+    if primary:
+        try:
+            identities[0] = dict(ok=True, identities=validate_inputs(args, receipt, support))
+        except Exception as error:
+            identities[0] = dict(ok=False, error=str(error))
+    if dist.on:
+        dist.dist.broadcast_object_list(identities, src=0)
+    if not identities[0]['ok']:
+        raise ValueError('input qualification failed: '+identities[0]['error'])
+    from tokenizers import Tokenizer
+
+    tokenizer = Tokenizer.from_file(args.tokenizer)
+    model, recipe = build_model(args, args.pack_length + 8)
+    reference, _ = build_model(args, 32768, path=args.init)
+    teacher, _ = build_model(args, args.pack_length + 8, path=args.teacher_init)
+    source = checkpoints[-1] if checkpoints else Path(args.weights)
+    if not checkpoints:
+        loaded = torch.load(source, map_location="cpu", mmap=True, weights_only=False)
+        model.load_state_dict(loaded["model"], strict=True)
+        del loaded
+    optimizer = build_optimizer(model, SimpleNamespace(
+        train_rows_from=0, peak_lr=args.lr, weight_decay=args.weight_decay))
+    sampler_class = supported_sampler(Sampler, support)
+    sampler = sampler_class(reference, eos_ids=(EOS,), pad_id=PAD)
+    sandbox = None
+    agent_monitor = None
+    template = None
+    if args.sandbox_endpoint and args.sandbox_token:
+        credential = json.loads(Path(args.sandbox_token).read_text())
+        token = credential if isinstance(credential, str) else credential.get("token") or credential["train"]
+        sandbox = SandboxClient(args.sandbox_endpoint, token, cafile=args.sandbox_ca)
+        capabilities = sandbox.capabilities()
+        if not capabilities.get("code_check"):
+            raise ValueError("admitted sandbox lacks code checking")
+        template = Template(args.init + "/chat_template.jinja", args.tokenizer)
+        # Install before any code monitor can run. Fail closed on transport
+        # errors; generated programs never execute on the GPU node.
+        from spark_cpt.remote_code_reward import install
+        install(args.sandbox_endpoint, args.sandbox_token, cafile=args.sandbox_ca)
+        if args.sandbox_monitor_token:
+            monitor_token = json.loads(Path(args.sandbox_monitor_token).read_text())['monitor']
+            agent_monitor = SandboxClient(args.sandbox_endpoint, monitor_token, cafile=args.sandbox_ca, timeout=240)
+    if sandbox is None:
+        raise ValueError('isolated code and agent sandbox required')
+    run = PreparedOPDRun(args, model, sampler, tokenizer, optimizer, dist, device,
+                         teacher=teacher, support=support, sandbox_client=sandbox,
+                         template=template, update_targets=args.update_targets,
+                         max_waves=args.max_waves, autocast=None if device.type == "cuda" else contextlib.nullcontext)
+    run.load_prepared([args.train])
+    selected = select_rows(args.monitor_file, args.eval_per_pool)
+    selected['instructions'] = instruction_rows(args.instruction_monitor, template)
+    contract = {
+        "schema": "prepared_five_bucket_opd_run_v2",
+        "args": {key: value for key, value in vars(args).items() if key not in {"resume", "sandbox_token", "sandbox_monitor_token", "sandbox_ca"}},
+        "recipe": recipe,
+        "receipt_sha256": file_sha256(args.receipt),
+        "support_sha256": support.sha256,
+        "teacher_init": args.teacher_init,
+        "model_identities": identities[0]['identities'],
+        "train_sha256": receipt['files']['train']['sha256'],
+        "monitor_sha256": receipt['files']['monitor']['sha256'],
+        "instruction_monitor_sha256": {p:file_sha256(p) for p in args.instruction_monitor},
+        "source_sha256": {str(p.relative_to(Path(__file__).parent.parent)): file_sha256(p)
+                          for folder in ('spark_cpt', 'agent_rl')
+                          for p in sorted((Path(__file__).parent.parent/folder).rglob('*.py'))},
+        "world": dist.world,
+        "pools": {pool: len(rows) for pool, rows in selected.items()},
+    }
+    encoded = json.dumps(contract, sort_keys=True, separators=(",", ":")).encode()
+    contract["contract_sha256"] = hashlib.sha256(encoded).hexdigest()
+    contract_path = output/'contract.json'
+    if contract_path.exists() and json.loads(contract_path.read_text()) != contract:
+        raise ValueError('existing run contract differs; use a forward-only fork directory')
+    if primary and not contract_path.exists():
+        contract_path.write_text(json.dumps(contract, indent=2, default=str))
+    if checkpoints:
+        restore_exact(run, checkpoints[-1], contract_sha256=contract["contract_sha256"])
+    stop = []
+    def request_stop(sig, _):
+        stop.append(signal.Signals(sig).name)
+        run.stop_requested = True
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
+
+    def log(row):
+        if not primary:
+            return
+        row = dict(time_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), **row)
+        with (output / "events.jsonl").open("a") as handle:
+            handle.write(json.dumps(row) + "\n")
+        print(json.dumps(row), flush=True)
+
+    def checkpoint():
+        # A final boundary may already have been saved by periodic cadence.
+        if (output/f'ckpt-{run.state["step"]:08d}.pt').exists():
+            return
+        verdict = save_exact(run, contract_sha256=contract["contract_sha256"],
+                             lock_path=output.parent / ".checkpoint.lock",
+                             reserve_bytes=args.reserve_gib * 2**30,
+                             buffer_bytes=4 * 2**30)
+        log({"event": "checkpoint", **verdict})
+
+    def evaluate():
+        report = monitor_evaluate(run, selected, agent_client=agent_monitor, heartbeat=log)
+        state = run.state
+        comparison = None
+        if state['baseline'] is None:
+            state['baseline'] = report
+            state['best_report'] = report
+            verdict = 'best'
+        else:
+            comparison = regression(report, state['best_report'])
+            state['strikes'] = state['strikes']+1 if comparison['bad'] else 0
+            verdict = 'restore' if state['strikes'] >= 2 else 'keep'
+            if not comparison['bad'] and report['_composite'] > state['best_report']['_composite']:
+                verdict = 'best'; state['best_report'] = report; state['strikes'] = 0
+        if verdict == 'best':
+            state['best'] = dict(step=state['step'], composite=report['_composite'])
+        log({"event": "eval", "step": run.state["step"], "verdict": verdict, "report": report})
+        if comparison:
+            log(dict(event='selection_comparison', step=state['step'], **comparison))
+        if verdict == "best" and primary:
+            protected_save(save, output / "best-training-state.pt",
+                           {"model": model.state_dict(), "optimizer": optimizer.state_dict(),
+                            "state": dict(run.state), "eval": report},
+                           lock_path=output.parent/'.checkpoint.lock',
+                           reserve_bytes=args.reserve_gib*2**30, buffer_bytes=4*2**30)
+        if verdict == "restore":
+            dist.barrier()
+            best = torch.load(output / "best-training-state.pt", map_location='cpu', mmap=True, weights_only=False)
+            model.load_state_dict(best["model"], strict=True)
+            optimizer.load_state_dict(best['optimizer'])
+            del best
+            model.clear_fp8_weight_cache()
+            run.state["lr_scale"] *= 0.5
+            state['strikes'] = 0; state['restores'] += 1
+            log(dict(event='restore_exact_best_weights_and_moments', step=state['step'],
+                     retained_work_ledger=True, best=state['best']))
+            if state['restores'] >= 3:
+                verdict = 'end'
+        dist.barrier()
+        return verdict
+
+    started = time.time() - run.state.get("seconds", 0.0)
+    log({"event": "start", "step": run.state["step"], "world": dist.world,
+         "pools": contract["pools"], "contract_sha256": contract["contract_sha256"]})
+    if run.state["baseline"] is None:
+        evaluate()
+        checkpoint()
+    run.event = log
+    run.stop_at = min(started+args.hours*3600, args.deadline or float('inf'))
+    while run.state["step"] < args.max_steps:
+        try:
+            result = run.step_prepared()
+        except StopIteration:
+            checkpoint()
+            log(dict(event='stopped', reason=stop[:1] or ['STOP file or deadline'], step=run.state['step']))
+            break
+        run.state["seconds"] = time.time() - started
+        log(result | {"peak_memory_gib": round(torch.cuda.max_memory_allocated() / 2**30, 2)
+                      if device.type == "cuda" else 0.0})
+        late = (time.time() - started > args.hours * 3600
+                or (args.deadline is not None and time.time() > args.deadline))
+        halt = dist.sum([float(bool(stop) or late)], device)[0] > 0
+        verdict = None
+        # Save immediately on stop. A slow monitor must not consume shutdown
+        # grace or prevent the last optimizer update from becoming durable.
+        if not halt and (run.state["step"] % args.eval_every == 0 or run.state["step"] == args.max_steps):
+            verdict = evaluate()
+        if halt or verdict == "end" or run.state["step"] % args.checkpoint_every == 0 or run.state["step"] == args.max_steps:
+            checkpoint()
+        if halt or verdict == "end":
+            log({"event": "stopped", "reason": stop[:1] or ["time budget"]})
+            break
+    checkpoint()
+    log({"event": "end", "step": run.state["step"], "best": run.state["best"]})
+    if dist.on:
+        dist.dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()

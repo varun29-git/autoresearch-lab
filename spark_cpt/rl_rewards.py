@@ -295,8 +295,9 @@ def parse_bonus(text, tools=None):
 
 
 def mcq_letter_reward(text, gold_letter):
-    """1.0 when the last boxed (else last standalone) A-D letter of the answer is the gold letter."""
-    return float(extract_choice(answer_text(text)) == str(gold_letter).strip().upper())
+    """1.0 for an explicit final A-J choice matching the gold letter."""
+    from spark_cpt.choice_scoring import choice_answer
+    return float(choice_answer(answer_text(text)) == str(gold_letter).strip().upper())
 
 
 def last_boxed(text):

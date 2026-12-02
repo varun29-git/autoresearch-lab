@@ -20,8 +20,8 @@ def install(endpoint, token_file, *, cafile, role='train'):
     if not client.capabilities().get('code_check'):
         raise RuntimeError('remote code execution is not admitted')
 
-    def run_program(source, gold, **kwargs):
-        if kwargs:
+    def run_program(source, gold, python=None):
+        if python not in (None, rl_code.PYTHON):
             raise ValueError('host Python overrides are not valid for the remote sandbox')
         result = client.check_code(source, gold)
         return result['passed'], result['total']
