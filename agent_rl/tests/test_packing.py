@@ -3,6 +3,27 @@ import numpy as np
 from agent_rl.packing import pack
 
 
+class SchedulingForkTests(unittest.TestCase):
+    def test_scoped_fork_preserves_counters_and_rejects_deadline_or_data_changes(self):
+        import tempfile,json,hashlib
+        from pathlib import Path
+        from agent_rl.prepare import canonical,sha
+        from agent_rl.train import adopt_resume
+        with tempfile.TemporaryDirectory() as tmp:
+            parent={'data':'original','hard_deadline':123,'source_hashes':{'/src/agent_rl/train.py':'old','/src/model.py':'same'},'checkpoint_every':20}
+            p=Path(tmp)/'parent.json';p.write_text(json.dumps(parent))
+            old_hash=hashlib.sha256(canonical(parent).encode()).hexdigest()
+            config=dict(parent,checkpoint_min_seconds=300,resume_parent_config=str(p),resume_parent_config_sha256=sha(p),
+                        resume_parent_policy_hash=old_hash,resume_change='measured cadence')
+            state={'step':10,'counts':{'examples':20},'policy_hash':old_hash}
+            updated=adopt_resume(state,config,'new')
+            self.assertEqual(updated['counts'],state['counts']);self.assertEqual(updated['step'],10)
+            self.assertEqual(state['policy_hash'],old_hash);self.assertEqual(updated['policy_hash'],'new')
+            for change in ({'hard_deadline':124},{'data':'other'},
+                           {'source_hashes':{'/src/agent_rl/train.py':'new','/src/model.py':'changed'}}):
+                with self.assertRaises(ValueError):adopt_resume(state,config|change,'new')
+
+
 class AssistantMaskTests(unittest.TestCase):
     def test_tool_observations_are_context_but_receive_no_loss(self):
         # Tokens 7/8 are injected tool observations between two assistant spans.

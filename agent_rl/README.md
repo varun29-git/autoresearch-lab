@@ -48,6 +48,11 @@ home even when compiled kernels are already cached elsewhere.
 Checkpoints share the STEM checkpoint lock, eviction floor and extra headroom. Source,
 dependency, tokenizer, template and data hashes belong in the external launch
 manifest. Checkpoint pruning happens only after an atomic replacement commits.
+Use measured wall-clock checkpoint spacing for fast SFT updates; save at phase
+boundaries and operator stops regardless of the interval. An interrupted phase
+must checkpoint and return an interruption status without marking itself complete.
+A scheduling-only resume fork requires its archived parent manifest, unchanged
+data/model/deadlines and an explicit lineage record; ordinary resume stays strict.
 
 All data, run manifests, results and checkpoints stay outside Git. BFCL/Tau2
 scores, general dialogue quality, Indic fluency and production readiness remain

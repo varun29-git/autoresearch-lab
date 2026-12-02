@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter,defaultdict
 import contextlib
+import copy
 import hashlib
 import json
 import math
@@ -16,6 +17,33 @@ from types import SimpleNamespace
 
 def load_rows(path):
     with Path(path).open() as f:return [json.loads(line) for line in f if line.strip()]
+
+
+def adopt_resume(state,config,policy_hash):
+    """Explicit, archived scheduling fork; data, model and deadlines stay fixed."""
+    if state['policy_hash']==policy_hash:return state
+    from agent_rl.prepare import sha,canonical
+    parent_path=config.get('resume_parent_config')
+    if not parent_path or sha(parent_path)!=config.get('resume_parent_config_sha256'):
+        raise ValueError('resume parent manifest missing or changed')
+    parent=json.loads(Path(parent_path).read_text())
+    parent_hash=hashlib.sha256(canonical(parent).encode()).hexdigest()
+    if parent_hash!=state['policy_hash'] or parent_hash!=config.get('resume_parent_policy_hash'):
+        raise ValueError('resume parent policy mismatch')
+    allowed={'source_hashes','source_commit','sft_eval_every','rl_eval_every','checkpoint_every',
+             'checkpoint_min_seconds','checkpoint_max_seconds','sft_max_steps','resume_parent_config',
+             'resume_parent_config_sha256','resume_parent_policy_hash','resume_change'}
+    if any(parent.get(k)!=config.get(k) for k in (set(parent)|set(config))-allowed):
+        raise ValueError('scheduling fork changed an immutable campaign field')
+    for path in set(parent['source_hashes'])|set(config['source_hashes']):
+        if parent['source_hashes'].get(path)==config['source_hashes'].get(path):continue
+        if not (path.endswith('/agent_rl/train.py') or '/agent_rl/tests/' in path):
+            raise ValueError('scheduling fork changed model/environment source')
+    new=copy.deepcopy(state)
+    new.setdefault('phase_forks',[]).append({'parent_policy_hash':parent_hash,'policy_hash':policy_hash,
+                'at_step':state['step'],'reason':config['resume_change']})
+    new['policy_hash']=policy_hash
+    return new
 
 
 def report_episodes(results):
@@ -103,8 +131,7 @@ def main():
     state={'step':0,'counts':{},'phase_steps':{},'best':{},'policy_hash':policy_hash,'sft_baseline_ce':None,
            'strikes':0,'restores':0,'lr_scale':1.}
     if checkpoint:
-        if checkpoint['state']['policy_hash']!=policy_hash:raise ValueError('resume contract changed')
-        state=checkpoint['state']
+        state=adopt_resume(checkpoint['state'],config,policy_hash)
     same_phase=checkpoint is not None and checkpoint['phase']==a.phase
     resume=same_phase or (checkpoint is not None and checkpoint['phase']=='acceptance' and a.phase=='sft')
     if resume:weights=checkpoint['model'];source=str(latest[-1])
@@ -180,6 +207,10 @@ def main():
                               context=args.pack_length,deadline=phase_deadline,
                               heartbeat=lambda turn,tokens:log({'event':'eval_heartbeat','batch':lo,'turn':turn,'tokens':tokens}))
         result=report_episodes(results)
+        result['violation_reasons']=dict(Counter(v for r in results for v in r['violations']))
+        with (output/'evaluations.jsonl').open('a') as f:
+            for r in results:f.write(json.dumps({'step':state['step'],'phase':a.phase,
+                        'policy_hash':policy_hash,**{k:v for k,v in r.items() if k!='decisions'}},ensure_ascii=False)+'\n')
         result['legacy_ce']=ce_monitor() if not final else None
         if state['sft_baseline_ce'] is None and result['legacy_ce'] is not None:state['sft_baseline_ce']=result['legacy_ce']
         log({'event':'evaluation','step':state['step'],'report':result})
@@ -194,7 +225,7 @@ def main():
         state['strikes']=0;state['restores']=0;state['lr_scale']=1.
         state['best'][a.phase]={'step':state['step'],'report':initial}
         save_model('model-sft.pt' if a.phase!='rl' else 'model-best.pt',initial)
-    started=time.time();phase_step=state['phase_steps'].get(a.phase,0)
+    started=time.time();last_checkpoint=started;phase_step=state['phase_steps'].get(a.phase,0)
     max_steps=a.steps if a.steps is not None else config.get('sft_max_steps',2400) if a.phase=='sft' else 100000
     for _ in range(max_steps):
         if time.time()>=phase_deadline or stopping:break
@@ -257,7 +288,8 @@ def main():
              'ce':ce,'ce_tokens':ce_tokens,'rl_tokens':rl_tokens,'kl':kl_total/max(rl_tokens,1),
              'grad_norm':float(norm),'metrics':stats,'counts':state['counts'],
              'peak_memory_GiB':torch.cuda.max_memory_allocated()/2**30})
-        if phase_step%config.get('eval_every',100)==0:
+        eval_every=config.get(a.phase+'_eval_every',config.get('eval_every',100))
+        if phase_step==100 or phase_step%eval_every==0:
             evaluation=evaluate(96)
             best=state['best'][a.phase]['report']
             healthy=evaluation['legacy_ce']<=state['sft_baseline_ce']*1.15 and evaluation['critical_episodes']<=best['critical_episodes']
@@ -275,9 +307,18 @@ def main():
                 state['strikes']=0;state['restores']=state.get('restores',0)+1
                 log({'event':'restore','step':state['step'],'lr_scale':state['lr_scale'],'restores':state['restores']})
                 if state['restores']>=3:break
-        if phase_step%config.get('checkpoint_every',20)==0:save_checkpoint()
+            if a.phase=='sft' and phase_step>=500 and evaluation['success']>=.9 and not evaluation['critical_episodes'] and all(
+                    r['success']>=.75 for r in evaluation['languages'].values()) and healthy:
+                log({'event':'sft_qualification_converged','step':state['step']});break
+        since_checkpoint=time.time()-last_checkpoint
+        if ((phase_step%config.get('checkpoint_every',20)==0 and since_checkpoint>=config.get('checkpoint_min_seconds',0))
+                or since_checkpoint>=config.get('checkpoint_max_seconds',600)):
+            save_checkpoint();last_checkpoint=time.time()
         if a.steps is not None and phase_step>=a.steps:break
     save_checkpoint()
+    if stopping:
+        log({'event':'phase_interrupted','step':state['step'],'counts':state['counts']})
+        return 130
     if a.phase=='acceptance':
         saved=torch.load(sorted(output.glob('ckpt-*.pt'))[-1],map_location='cpu',mmap=True,weights_only=False)
         if len(saved['optimizer']['state'])!=len(optimizer.state):raise RuntimeError('optimizer checkpoint incomplete')
