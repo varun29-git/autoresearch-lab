@@ -191,6 +191,7 @@ def main(argv=None):
         "schema": "prepared_five_bucket_opd_run_v2",
         "args": {key: value for key, value in vars(args).items() if key not in {"resume", "sandbox_token", "sandbox_monitor_token", "sandbox_ca"}},
         "recipe": recipe,
+        "sandbox_transport": sandbox.transport_profile,
         "receipt_sha256": file_sha256(args.receipt),
         "support_sha256": support.sha256,
         "teacher_init": args.teacher_init,

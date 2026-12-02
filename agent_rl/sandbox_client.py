@@ -4,8 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import json
 import ssl
-import urllib.error
-import urllib.request
+import time
 import uuid
 
 
@@ -14,22 +13,39 @@ class SandboxUnavailable(RuntimeError):
 
 
 class SandboxClient:
-    def __init__(self, endpoint, token, *, cafile=None, timeout=30):
+    def __init__(self, endpoint, token, *, cafile=None, timeout=30, transport=None):
+        import httpx
         if not endpoint.startswith('https://'):
             raise ValueError('authenticated TLS endpoint required')
         self.endpoint, self.token, self.timeout = endpoint.rstrip('/'), token, timeout
         self.context = ssl.create_default_context(cafile=cafile)
+        limits=httpx.Limits(max_connections=32,max_keepalive_connections=32,keepalive_expiry=5.)
+        # HTTPX retries connection establishment before any request body can
+        # commit. Reuse TLS connections across the parallel episode workers.
+        transport=transport or httpx.HTTPTransport(verify=self.context,limits=limits,retries=3,trust_env=False)
+        self.http=httpx.Client(transport=transport,trust_env=False,follow_redirects=False,
+            timeout=httpx.Timeout(timeout,connect=min(10.,timeout)),
+            headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+        self.transport_profile=dict(library='httpx',version=httpx.__version__,pooled_connections=32,
+                                    connection_retries=3,idempotent_request_attempts=3)
 
-    def request(self, method, path, body=None):
+    def request(self, method, path, body=None, *, retry_safe=False):
+        import httpx
         data = None if body is None else json.dumps(body, allow_nan=False).encode()
-        request = urllib.request.Request(self.endpoint + path, data=data, method=method,
-                                        headers={'Authorization': 'Bearer ' + self.token,
-                                                 'Content-Type': 'application/json'})
-        try:
-            with urllib.request.urlopen(request, context=self.context, timeout=self.timeout) as response:
-                return json.load(response)
-        except (urllib.error.URLError, TimeoutError, ValueError) as error:
-            raise SandboxUnavailable(f'environment request failed: {method} {path}') from error
+        attempts=3 if retry_safe or method=='GET' else 1
+        for attempt in range(attempts):
+            try:
+                response=self.http.request(method,self.endpoint+path,content=data)
+                if response.status_code in (429,502,503,504) and attempt+1<attempts:
+                    time.sleep(.25*2**attempt);continue
+                response.raise_for_status()
+                return response.json()
+            except httpx.HTTPStatusError as error:
+                raise SandboxUnavailable(f'environment HTTP {error.response.status_code}: {method} {path}') from None
+            except (httpx.RequestError,ValueError) as error:
+                if attempt+1<attempts:
+                    time.sleep(.25*2**attempt);continue
+                raise SandboxUnavailable(f'environment request failed: {method} {path}') from error
 
     def capabilities(self):
         return self.request('GET', '/v1/capabilities')
@@ -44,23 +60,18 @@ class SandboxClient:
         # action ID before version, preventing a second backend mutation.
         body = dict(action_id=action_id or uuid.uuid4().hex,
                     expected_observable_state_version=version, tool_call=tool_call)
-        for attempt in range(2):
-            try:
-                return self.request('POST', f'/v1/episodes/{episode_id}/step', body)
-            except SandboxUnavailable:
-                if attempt:
-                    raise
+        return self.request('POST', f'/v1/episodes/{episode_id}/step', body,retry_safe=True)
 
     def finalize(self, episode_id, version, *, generated_tokens, truncated):
         return self.request('POST', f'/v1/episodes/{episode_id}/finalize',
                             dict(expected_observable_state_version=version,
-                                 generated_tokens=generated_tokens, truncated=truncated))
+                                 generated_tokens=generated_tokens, truncated=truncated),retry_safe=True)
 
     def close(self, episode_id):
-        return self.request('DELETE', f'/v1/episodes/{episode_id}')
+        return self.request('DELETE', f'/v1/episodes/{episode_id}',retry_safe=True)
 
     def check_code(self, source, gold):
-        result = self.request('POST', '/v1/code/check', dict(source=source, gold=gold))
+        result = self.request('POST', '/v1/code/check', dict(source=source, gold=gold),retry_safe=True)
         if not result.get('score_valid'):
             raise SandboxUnavailable('code outcome unavailable: ' + str(result.get('error')))
         return result
