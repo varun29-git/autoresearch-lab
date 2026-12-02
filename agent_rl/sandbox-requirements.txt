@@ -1,0 +1,4 @@
+# Optional CPU gateway only. Do not install into or upgrade the GPU runtime.
+fastapi==0.165.0
+uvicorn==0.55.0
+jsonschema==4.26.0

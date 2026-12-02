@@ -1,0 +1,41 @@
+CPU sandbox components
+
+sandbox_gateway exposes reset/step/finalize behind bearer credentials and TLS.
+Supply a pinned external registry, separate train/monitor/final credentials,
+and a digest-pinned Python image through its environment factory. Start exactly
+one ASGI worker because active episode state is process-local. A restart
+invalidates outstanding episodes; discard and regenerate those rollouts.
+
+sandbox_code runs candidates exclusively under Docker's runsc runtime, with no
+network, read-only root, no capabilities, bounded resources and a fresh container
+for each case. Expected outputs and grading run in the trusted host process.
+All supplied cases must pass. Integer comparisons remain exact; approximate
+float comparison requires an explicit task checker. Runtime failures and global
+job-budget exhaustion do not become negative training labels. Qualify the
+declared dependency image and task time limits before admitting a dataset.
+
+sandbox_client and remote_episodes are opt-in trainer adapters. They preserve
+sampled assistant targets and exclude tool/customer observations from loss.
+The existing agent trainer does not switch to them merely by importing this
+package. spark_cpt.remote_code_reward installs the remote checker explicitly;
+the legacy local subprocess runner is otherwise unchanged. These components
+do not by themselves launch or qualify an OPD/GRPO campaign.
+
+sandbox_deploy prepares an external EC2 request by default. --apply requires an
+approved external specification and provisions exactly one CPU instance. It
+never launches GPU resources or training. The dedicated host bootstrap installs
+the gateway plus an optional, separate SWE-ReX environment. SWE-ReX repository
+tools are not advertised until a restricted deployment adapter is admitted.
+The reset/step/resource-server separation follows NeMo Gym's architecture;
+there is no dependency on NeMo RL or NVIDIA training hardware.
+
+Keep task data, tokens, TLS keys, manifests, package locks and deployment receipts
+outside Git. The source bundle must hash every included source file, including
+pre-existing dirty files; a source commit alone does not bind such a bundle.
+Current bounded customer-service worlds render terminal messages from templates.
+Their outcome scores do not establish free-form native customer-service quality.
+
+CPU contract checks:
+  python -m unittest agent_rl.tests.test_sandbox
+Install sandbox-requirements.txt in a separate CPU environment first. These
+checks do not run model inference, cloud deployments or GPU benchmarks.
