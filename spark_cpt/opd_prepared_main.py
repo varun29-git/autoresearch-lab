@@ -39,6 +39,7 @@ def arguments(argv=None):
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--fork-from")
     parser.add_argument("--fork-sha256")
+    parser.add_argument("--fork-preserve-state", action='store_true')
     parser.add_argument("--sandbox-endpoint")
     parser.add_argument("--sandbox-token")
     parser.add_argument("--sandbox-ca")
@@ -74,6 +75,7 @@ def arguments(argv=None):
     parser.add_argument("--reserve-gib", type=int, default=440)
     args = parser.parse_args(argv)
     if bool(args.fork_from)!=bool(args.fork_sha256):parser.error('fork path and hash must be provided together')
+    if args.fork_preserve_state and not args.fork_from:parser.error('preserving state requires a declared fork')
     if args.portable:
         args.precision = "bf16"
     if args.deadline:
@@ -212,7 +214,16 @@ def main(argv=None):
     if checkpoints:
         restore_exact(run, checkpoints[-1], contract_sha256=contract["contract_sha256"])
     elif args.fork_from:
-        restore_forward_fork(run,args.fork_from,expected_sha256=args.fork_sha256)
+        if args.fork_preserve_state:
+            previous=json.loads((Path(args.fork_from).parent/'contract.json').read_text())
+            if previous['receipt_sha256']!=contract['receipt_sha256'] or previous['instruction_monitor_sha256']!=contract['instruction_monitor_sha256']:
+                raise ValueError('preserving draw/monitor state requires identical admitted data')
+        restore_forward_fork(run,args.fork_from,expected_sha256=args.fork_sha256,preserve_state=args.fork_preserve_state)
+        if args.fork_preserve_state:
+            if primary:
+                link_best_checkpoint(Path(args.fork_from).parent/'best-training-state.pt',
+                    output/'best-training-state.pt',lock_path=output.parent/'.checkpoint.lock')
+            dist.barrier()
     stop = []
     def request_stop(sig, _):
         stop.append(signal.Signals(sig).name)
@@ -247,7 +258,9 @@ def main(argv=None):
             state['best_report'] = report
             verdict = 'best'
         else:
-            comparison = regression(report, state['best_report'])
+            reference=dict(state['best_report'])
+            reference['indic_retention']=state.get('retention_anchor',state['baseline']['indic_retention'])
+            comparison = regression(report, reference)
             state['strikes'] = state['strikes']+1 if comparison['bad'] else 0
             verdict = 'restore' if state['strikes'] >= 2 else 'keep'
             if not comparison['bad'] and report['_composite'] > state['best_report']['_composite']:
@@ -284,6 +297,8 @@ def main(argv=None):
          "pools": contract["pools"], "contract_sha256": contract["contract_sha256"]})
     if run.state["baseline"] is None:
         evaluate()
+        checkpoint()
+    elif args.fork_preserve_state and not checkpoints:
         checkpoint()
     run.event = log
     run.stop_at = min(started+args.hours*3600, args.deadline or float('inf'))

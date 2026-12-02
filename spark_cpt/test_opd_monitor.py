@@ -26,6 +26,19 @@ class MonitorChecks(unittest.TestCase):
         self.assertFalse(regression(new,old)['bad'])
         for i in range(6):new['_outcomes'][str(i)]=False
         self.assertTrue(regression(new,old)['bad'])
+
+    def test_tiny_native_span_cannot_force_a_rollback(self):
+        import copy
+        cells=[dict(lang='bn',mode='off',targets=12,nll=1.2),
+               dict(lang='bn',mode='high',targets=512,nll=512.),
+               dict(lang='hi',mode='high',targets=10000,nll=10000.)]
+        old=dict(_outcomes={'same':True},indic_retention=dict(ce=10513.2/10524,cells=cells))
+        new=copy.deepcopy(old);new['indic_retention']['cells'][0]['nll']=4.
+        new['indic_retention']['ce']=10516/10524
+        self.assertFalse(regression(new,old)['bad'])
+        new['indic_retention']['cells'][1]['nll']=800.
+        new['indic_retention']['ce']=10804/10524
+        self.assertTrue(regression(new,old)['bad'])
         new['_outcomes']=dict(old['_outcomes']);new['indic_retention']['ce']=1.2
         self.assertTrue(regression(new,old)['bad'])
 

@@ -107,7 +107,7 @@ def restore_exact(run, path, *, contract_sha256):
     return payload.get('controller_state')
 
 
-def restore_forward_fork(run, path, *, expected_sha256):
+def restore_forward_fork(run, path, *, expected_sha256, preserve_state=False):
     """Carry exact weights/moments and exposure ledger into declared new data.
 
     This is a forward-only data fork, not an exact cursor resume: the new
@@ -126,9 +126,28 @@ def restore_forward_fork(run, path, *, expected_sha256):
     run.state.update(payload['run_state'])
     for bucket,modes in defaults.get('source_group_targets',{}).items():
         run.state.setdefault('source_group_targets',{}).setdefault(bucket,modes)
-    run.state.update(cursor={},baseline=None,best=None,strikes=0,restores=0,
+    anchor=run.state.get('retention_anchor')
+    ancestor=payload
+    visited=set()
+    while anchor is None:
+        baseline=ancestor['run_state'].get('baseline')
+        if baseline:anchor=baseline.get('indic_retention')
+        parent=ancestor['run_state'].get('forward_fork_parent')
+        if not parent or parent['path'] in visited or len(visited)>=8 or not Path(parent['path']).is_file():break
+        visited.add(parent['path'])
+        if file_sha256(parent['path'])!=parent['sha256']:raise ValueError('retention ancestry hash differs')
+        ancestor=torch.load(parent['path'],map_location='cpu',mmap=True,weights_only=False)
+        # Earlier data forks can carry a different monitor, but native cell
+        # identities/target counts must still agree before sharing its anchor.
+        candidate=ancestor['run_state'].get('retention_anchor') or (ancestor['run_state'].get('baseline') or {}).get('indic_retention')
+        if candidate and (not anchor or {(r['lang'],r['mode'],r['targets']) for r in candidate.get('cells',[])} ==
+                                      {(r['lang'],r['mode'],r['targets']) for r in anchor.get('cells',[])}):anchor=candidate
+    if anchor is not None:run.state['retention_anchor']=anchor
+    updates=dict(strikes=0,
         forward_fork_parent=dict(path=str(path),sha256=expected_sha256,step=payload['run_state']['step'],
-            contract_sha256=payload['contract_sha256'],draw_order_reset=True,
+            contract_sha256=payload['contract_sha256'],draw_order_reset=not preserve_state,
             weights_and_moments_preserved=True,exposure_ledger_preserved=True))
-    run.state.pop('best_report',None)
+    if not preserve_state:updates.update(cursor={},baseline=None,best=None,restores=0)
+    run.state.update(updates)
+    if not preserve_state:run.state.pop('best_report',None)
     restore_rng(payload['rank_states'][run.dist.rank]['rng'],run.device)

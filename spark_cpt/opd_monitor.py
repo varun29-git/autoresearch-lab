@@ -179,10 +179,18 @@ def regression(current, reference):
     wins = sum(new[k] and not old[k] for k in old)
     n = losses+wins
     p = sum(math.comb(n,i) for i in range(losses, n+1))/2**n if n else 1.
-    old_cells = {(r['lang'],r['mode']):r['nll']/r['targets'] for r in reference['indic_retention'].get('cells', [])}
-    native_bad = (current['indic_retention']['ce'] > reference['indic_retention']['ce']*1.10 or
-                  any(r['nll']/r['targets'] > old_cells[r['lang'],r['mode']]*1.20
-                      for r in current['indic_retention'].get('cells', [])))
+    def language_totals(report):
+        values=defaultdict(lambda:[0.,0])
+        for row in report['indic_retention'].get('cells',[]):
+            values[row['lang']][0]+=row['nll'];values[row['lang']][1]+=row['targets']
+        return values
+    previous,now=language_totals(reference),language_totals(current)
+    native_bad = current['indic_retention']['ce'] > reference['indic_retention']['ce']*1.10
+    for lang,(nll,count) in now.items():
+        old_nll,old_count=previous[lang]
+        if min(count,old_count)>=256:
+            before,after=old_nll/old_count,nll/count
+            native_bad |= after>max(before*1.20,before+.10)
     return dict(bad=(losses-wins >= max(3, math.ceil(.05*len(old))) and p <= .05)
                     or native_bad or current.get('_looped',0) > reference.get('_looped',0)+.15,
                 losses=losses, wins=wins, paired_p=p)

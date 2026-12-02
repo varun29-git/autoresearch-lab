@@ -72,6 +72,10 @@ class PreparedUpdate(unittest.TestCase):
             self.assertEqual(run.state['cursor'],{})
             self.assertIsNone(run.state['baseline'])
             self.assertIn('agentic_customer_service',run.state['source_group_targets'])
+            restore_forward_fork(run,saved['path'],expected_sha256=file_sha256(saved['path']),preserve_state=True)
+            self.assertEqual(run.state['cursor'],{'old':9})
+            self.assertEqual(run.state['best']['step'],16)
+            self.assertEqual(run.state['baseline'],{'old':True})
             Path(saved['path']).unlink()
             self.assertTrue(best.is_file())
 
