@@ -26,6 +26,8 @@ class MonitorChecks(unittest.TestCase):
         self.assertFalse(regression(new,old)['bad'])
         for i in range(6):new['_outcomes'][str(i)]=False
         self.assertTrue(regression(new,old)['bad'])
+        new['_outcomes']=dict(old['_outcomes']);new['indic_retention']['ce']=1.2
+        self.assertTrue(regression(new,old)['bad'])
 
     def test_tiny_native_span_cannot_force_a_rollback(self):
         import copy
@@ -38,8 +40,6 @@ class MonitorChecks(unittest.TestCase):
         self.assertFalse(regression(new,old)['bad'])
         new['indic_retention']['cells'][1]['nll']=800.
         new['indic_retention']['ce']=10804/10524
-        self.assertTrue(regression(new,old)['bad'])
-        new['_outcomes']=dict(old['_outcomes']);new['indic_retention']['ce']=1.2
         self.assertTrue(regression(new,old)['bad'])
 
     def test_receipt_rejects_changed_actual_data(self):
@@ -54,6 +54,9 @@ class MonitorChecks(unittest.TestCase):
             Path(args.identities).write_text(json.dumps(identity))
             support=SharedSupport((0,1),(1,),file_sha256(args.tokenizer),file_sha256(args.id_map))
             receipt=dict(files={n:dict(sha256=file_sha256(root/n)) for n in ('train','monitor')})
+            self.assertEqual(validate_inputs(args,receipt,support),{k:v['sha256'] for k,v in identity.items()})
+            args.output=tmp;args.resume=True;args.fork_from=str(root/'retired-parent.pt');args.fork_sha256='f'*64
+            (root/'ckpt-00000017.pt').touch()
             self.assertEqual(validate_inputs(args,receipt,support),{k:v['sha256'] for k,v in identity.items()})
             (root/'train').write_text('changed')
             with self.assertRaisesRegex(ValueError,'train content'):
