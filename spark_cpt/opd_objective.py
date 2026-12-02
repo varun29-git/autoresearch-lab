@@ -14,6 +14,8 @@ import math
 
 import torch
 from torch.utils.checkpoint import checkpoint
+from spark_cpt._vendor.trl_gkd import generalized_jsd_loss
+from spark_cpt.opd_rollout_batch import rollout_groups
 
 
 @dataclass(frozen=True)
@@ -48,10 +50,11 @@ class SharedSupport:
 
 def _exact_chunk(student_hidden, student_weight, teacher_hidden, teacher_weight):
     student = torch.nn.functional.linear(student_hidden, student_weight).float()
-    log_student = student.log_softmax(-1)
     with torch.no_grad():
-        log_teacher = torch.nn.functional.linear(teacher_hidden, teacher_weight).float().log_softmax(-1)
-    return (log_student.exp() * (log_student - log_teacher)).sum(-1)
+        teacher = torch.nn.functional.linear(teacher_hidden, teacher_weight).float()
+    # Upstream GKD beta=1: reverse KL at fixed student-visited states.
+    return generalized_jsd_loss(student, teacher, beta=1., temperature=1.,
+                                reduction='none').sum(-1)
 
 
 def exact_reverse_kl(student_hidden, student_weight, teacher_hidden, teacher_weight, mask,
@@ -115,7 +118,21 @@ def supported_sampler(base_class, support):
             if self._support_enabled:
                 for prompt in prompts:
                     support.check_prefix(prompt)
-            return super().generate(prompts, caps, **kwargs)
+            group = kwargs.get('group', 1)
+            chunks = rollout_groups(prompts, caps, group=group)
+            if len(chunks) <= 1:
+                return super().generate(prompts, caps, **kwargs)
+            results = [None] * (len(prompts)*group)
+            for at, indices in enumerate(chunks):
+                options = dict(kwargs)
+                options['seed'] = (int(options.get('seed', 0)) + at*1000003) % (2**63-1)
+                generated = super().generate([prompts[i] for i in indices],
+                    [caps[i] for i in indices], **options)
+                if len(generated) != len(indices)*group:
+                    raise RuntimeError('bounded sampler changed result count')
+                for j,i in enumerate(indices):
+                    results[i*group:(i+1)*group] = generated[j*group:(j+1)*group]
+            return results
 
         @contextmanager
         def evaluation_full_vocabulary(self):
