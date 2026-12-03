@@ -25,11 +25,15 @@ INTEGER = re.compile(r"[+-]?\d+\Z")
 
 def same_text(actual, expected, checker):
     """Exact integers even under an explicitly requested float comparator."""
-    if checker not in ("exact", "float_1e-6"):
+    if checker not in ("exact", "tokens", "tokens_casefold", "float_1e-6"):
         raise ValueError("unsupported_checker")
     normalized = lambda s: "\n".join(line.rstrip() for line in s.rstrip().splitlines())
     if normalized(actual) == normalized(expected):
         return True
+    if checker == 'tokens_casefold':
+        return actual.casefold().split() == expected.casefold().split()
+    if checker == 'tokens':
+        return actual.split() == expected.split()
     if checker == "exact":
         return False
     left, right = actual.split(), expected.split()
@@ -155,7 +159,7 @@ class CodeRunner:
         tests, checker = gold['tests'], gold.get('checker', 'exact')
         if not tests or len(tests) > 10000:
             raise ValueError('invalid_test_count')
-        if checker not in ('exact', 'float_1e-6'):
+        if checker not in ('exact', 'tokens', 'tokens_casefold', 'float_1e-6'):
             raise ValueError('unsupported_checker')
         fn_name = gold.get('fn_name')
         if fn_name and not re.fullmatch(r'[A-Za-z_]\w*', fn_name):

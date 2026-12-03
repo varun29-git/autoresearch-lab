@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import defaultdict
 import copy
 import hashlib
+import gzip
 import json
 from pathlib import Path
 import time
@@ -19,6 +20,8 @@ import torch
 from agent_rl.packing import pack
 from agent_rl.response_limits import completion_cap
 from spark_cpt.opd_budget import BUCKETS, TargetBudget
+from spark_cpt.opd_curriculum import initialize_curriculum, bounded_draw_count
+from spark_cpt.opd_trace import append_trace, distribution_sample
 from spark_cpt.opd_objective import exact_reverse_kl
 from spark_cpt.opd_runtime import training_batches
 from spark_cpt.rl_loss import token_logprobs
@@ -30,7 +33,7 @@ from spark_cpt.train import final_hidden
 
 def prepared_records(paths):
     for path in paths:
-        with Path(path).open() as source:
+        with (gzip.open(path, 'rt') if str(path).endswith('.gz') else Path(path).open()) as source:
             for line in source:
                 if line.strip():
                     yield json.loads(line)
@@ -61,6 +64,7 @@ class PreparedOPDRun(Run):
         self.state['agent_objective_targets'] = {m:{} for m in self.mode_shares}
         self.state['native_language_targets'] = {m:dict.fromkeys(('hi','bn','ta','te','kn','mr','gu'),0) for m in self.mode_shares}
         self.state['source_group_targets'] = {b:{m:{} for m in self.mode_shares} for b in ('math','science','agentic_customer_service')}
+        self.state['native_agent_language_targets']={m:dict.fromkeys(('hi','bn','ta','te','kn','mr','gu'),0) for m in self.mode_shares}
         self.stop_requested = False
 
     def load_prepared(self, paths):
@@ -81,6 +85,11 @@ class PreparedOPDRun(Run):
                 native_cells.add((row['lang'], mode))
                 # Packing verifies nonempty, ordered assistant spans and length.
                 pack([row], self.a.pack_length)
+            elif row['objective']=='native_agent_replay':
+                if (bucket!='agentic_customer_service' or row['lang']=='en' or
+                        not row.get('oracle_success') or not row.get('teacher_bypassed')):
+                    raise ValueError('native agent actions require an independently verified replay contract')
+                pack([row],self.a.pack_length)
             elif row['objective'] == 'agent_episode':
                 if bucket != 'agentic_customer_service' or self.sandbox_client is None or self.template is None:
                     raise ValueError('agent episodes require an admitted sandbox and native template')
@@ -124,7 +133,19 @@ class PreparedOPDRun(Run):
                 and (source_group is None or self._source_group(bucket,r)==source_group)]
         key = f'{bucket}/{mode}/{objective or "all"}/{lang or "all"}/{source_group or "all"}'
         cursor = self.state['cursor'].get(key, 0)
+        multiple=getattr(self.a,'wave_target_multiple',None)
+        if multiple is not None:
+            def cost(row):
+                if row['objective'] in ('replay','native_agent_replay'):
+                    return sum(hi-lo for lo,hi in row['loss_spans'])
+                if row['objective']=='agent_episode':return (self.a.pack_length+1)*self.a.samples
+                return completion_cap(mode,len(self._prompt(row)),self.a.pack_length,
+                    getattr(self.a,'response_caps',None),row['cap'])*self.a.samples
+            count=bounded_draw_count(rows,cursor=cursor,world=self.dist.world,maximum=count,
+                cost=cost,target_limit=int(multiple*self.update_targets))
         chosen = [rows[((cursor+i)*self.dist.world+self.dist.rank) % len(rows)] for i in range(count)]
+        self._wave_ids=[r['id'] for r in chosen]
+        self._wave_parents=[r['family'] for r in chosen]
         self.state['cursor'][key] = cursor + count
         return chosen
 
@@ -134,15 +155,22 @@ class PreparedOPDRun(Run):
             count = min(count, getattr(self.a, 'agent_prompts_per_rank', self.a.prompts_per_rank))
         if count < 1:
             raise ValueError('samples exceed active sequence limit')
+        schedule=self.state.get('curriculum',self.state)
         objective=None
         if bucket=='agentic_customer_service':
             choices={r['objective'] for r in self.prepared[bucket][mode]}
-            counters=self.state['agent_objective_targets'][mode]
-            objective=min(sorted(choices),key=lambda o:counters.get(o,0))
+            counters=schedule['agent_objective_targets'][mode]
+            native_share=getattr(self.a,'agent_native_share',0.)
+            shares=dict(agent_episode=.5,opd=.5-native_share,native_agent_replay=native_share)
+            choices={o for o in choices if shares.get(o,0)>0}
+            if native_share and 'native_agent_replay' not in choices:
+                raise ValueError('configured native agent share has no admitted records')
+            objective=min(sorted(choices),key=lambda o:counters.get(o,0)/shares[o])
         self._wave_objective=objective
         native_lang = None
-        if bucket == 'indic_retention':
-            counters = self.state['native_language_targets'][mode]
+        if bucket == 'indic_retention' or objective=='native_agent_replay':
+            key='native_language_targets' if bucket=='indic_retention' else 'native_agent_language_targets'
+            counters = schedule[key][mode]
             native_lang = min(counters, key=counters.get)
             available = sum(r['lang']==native_lang for r in self.prepared[bucket][mode])
             count = min(count, available//self.dist.world)
@@ -155,15 +183,23 @@ class PreparedOPDRun(Run):
                 consumed = sum(self.state['target_budget']['targets'].values())
                 shares = (dict(foundation=.6,advanced=.4) if consumed < 20_000_000
                           else dict(foundation=.3,advanced=.7)) if bucket == 'math' else dict(grounded=.5,closed_book=.5)
-                counters = self.state['source_group_targets'][bucket][mode]
+                counters = schedule['source_group_targets'][bucket][mode]
                 source_group = min((g for g in shares if g in groups),key=lambda g:counters.get(g,0)/shares[g])
         elif bucket == 'agentic_customer_service' and objective == 'opd':
             groups={self._source_group(bucket,r) for r in self.prepared[bucket][mode] if r['objective']=='opd'}
-            counters=self.state['source_group_targets'][bucket][mode]
-            source_group=min(sorted(groups),key=lambda g:counters.get(g,0))
+            counters=schedule['source_group_targets'][bucket][mode]
+            fraction=getattr(self.a,'instruction_prefix_share',.5)
+            shares=dict(instructions=fraction,reference_conversation=1-fraction)
+            groups={g for g in groups if shares[g]>0}
+            source_group=min(sorted(groups),key=lambda g:counters.get(g,0)/shares[g])
         self._wave_source_group = source_group
         items = self._draw_prepared(bucket, mode, count, objective, native_lang, source_group)
-        if bucket == 'indic_retention':
+        if bucket == 'indic_retention' or objective=='native_agent_replay':
+            if getattr(self.a,'trace_every',0) and self.state['step']%self.a.trace_every==0:
+                row=items[0]
+                append_trace(self.out/'training-traces',self.dist.rank,dict(event='verified_replay',
+                    step=self.state['step'],bucket=bucket,mode=mode,id=row['id'],family=row['family'],
+                    ids=row['ids'],loss_spans=row['loss_spans'],teacher_bypassed=True))
             return [dict(ids=r['ids'], loss_spans=r['loss_spans']) for r in items], 0, len(items)
         seed = int(hashlib.sha256(f'{self.a.seed}/{self.state["step"]}/{wave}/{self.dist.rank}'.encode()).hexdigest()[:12], 16)
         if any(r['objective'] == 'agent_episode' for r in items):
@@ -177,10 +213,14 @@ class PreparedOPDRun(Run):
                 deadline=min(getattr(self.a,'deadline',None) or float('inf'),
                              getattr(self,'stop_at',float('inf'))),
                 response_caps=getattr(self.a,'response_caps',None),
+                allow_commentary=getattr(self.a,'allow_tool_commentary',False),
                 heartbeat=(lambda turn,tokens:self.event(dict(event='agent_progress',
                     step=self.state['step'],wave=wave,turn=turn,generated_tokens=tokens)))
                     if hasattr(self,'event') else None)
             records = [d for episode in result for d in episode['decisions']]
+            if getattr(self.a,'trace_every',0) and self.state['step']%self.a.trace_every==0:
+                append_trace(self.out/'training-traces',self.dist.rank,dict(event='agent_rollout',
+                    step=self.state['step'],mode=mode,bucket=bucket,episode=result[0]))
             # Every exact decision prefix includes only observations actually
             # seen before that decision. These observations are never targets.
             for record in records:
@@ -196,6 +236,12 @@ class PreparedOPDRun(Run):
                 temperature=self.a.temperature, seed=seed, prefill_tokens=self.a.prefill_tokens)
         if len(result) != len(items)*self.a.samples:
             raise ValueError('sampler result count changed')
+        if getattr(self.a,'trace_every',0) and self.state['step']%self.a.trace_every==0:
+            row=items[0];response=result[0]
+            append_trace(self.out/'training-traces',self.dist.rank,dict(event='student_rollout',
+                step=self.state['step'],id=row['id'],family=row['family'],mode=mode,bucket=bucket,
+                prompt_ids=prompts[0],generated_ids=response['ids'],finished=response['finished'],
+                text=self.tok.decode(response['ids'],skip_special_tokens=False)))
         records = []
         for i, r in enumerate(result):
             prefix = prompts[i//self.a.samples]
@@ -207,9 +253,16 @@ class PreparedOPDRun(Run):
         start = time.monotonic()
         phase_times = dict(rollout=0., packing=0., update=0.)
         budget = TargetBudget(self.token_shares, self.state['target_budget'])
-        mode_targets = copy.deepcopy(self.state['mode_targets'])
+        recent=(initialize_curriculum(self.state,self.mode_shares,self.token_shares)
+                if getattr(self.a,'recent_curriculum',False) else None)
+        scheduler=TargetBudget(self.token_shares,recent['budget']) if recent else budget
+        mode_targets=copy.deepcopy(recent['mode_targets'] if recent else self.state['mode_targets'])
+        lifetime_modes=copy.deepcopy(self.state['mode_targets'])
+        self._traced_buckets=set()
         work, counted, generated = defaultdict(list), 0, 0
         global_bucket_targets = defaultdict(int)
+        global_objective_targets=defaultdict(int)
+        global_bucket_opd_targets=defaultdict(int)
         self.sampler.load_from(self.model)
         for wave in range(self.max_waves):
             deadline=getattr(self.a,'deadline',None)
@@ -218,7 +271,7 @@ class PreparedOPDRun(Run):
             if self.dist.sum([float(halt)],self.device)[0]>0:
                 if not work:raise StopIteration('coordinated update-boundary stop')
                 break
-            bucket = budget.next_bucket(self.prepared)
+            bucket = scheduler.next_bucket(self.prepared)
             mode = min(self.mode_shares, key=lambda m: mode_targets[bucket][m]/self.mode_shares[m])
             before = time.monotonic()
             if hasattr(self, 'event'):
@@ -234,24 +287,39 @@ class PreparedOPDRun(Run):
             if targets <= 0:
                 raise RuntimeError('empty trained target wave; abort instead of spending hours without learning')
             budget.settle(bucket, int(targets), int(presentations))
+            if recent:scheduler.settle(bucket,int(targets),int(presentations))
+            kind=('retention' if bucket=='indic_retention' else
+                  'native_agent' if self._wave_objective=='native_agent_replay' else 'opd')
+            global_objective_targets[kind]+=int(targets)
+            if kind=='opd':global_bucket_opd_targets[bucket]+=int(targets)
+            draws=self.dist.gather_objects(dict(ids=self._wave_ids,parents=self._wave_parents))
+            if recent:
+                recent['seen_ids'][bucket].update(x for draw in draws for x in draw['ids'])
+                recent['seen_parents'][bucket].update(x for draw in draws for x in draw['parents'])
+            if hasattr(self,'event'):self.event(dict(event='wave_draw',step=self.state['step'],
+                wave=wave,bucket=bucket,mode=mode,objective=self._wave_objective,rank_draws=draws))
             global_bucket_targets[bucket] += int(targets)
             mode_targets[bucket][mode] += int(targets)
-            if bucket == 'indic_retention':
-                self.state['native_language_targets'][mode][self._native_language] += int(targets)
-            if bucket in self.state['source_group_targets'] and self._wave_source_group is not None:
-                counters = self.state['source_group_targets'][bucket][mode]
-                counters[self._wave_source_group] = counters.get(self._wave_source_group,0)+int(targets)
-            if bucket=='agentic_customer_service':
-                counters=self.state['agent_objective_targets'][mode]
-                counters[self._wave_objective]=counters.get(self._wave_objective,0)+int(targets)
-            work[bucket].extend(rows)
+            lifetime_modes[bucket][mode]+=int(targets)
+            for ledger in ([self.state,recent] if recent else [self.state]):
+                if bucket=='indic_retention' or kind=='native_agent':
+                    key='native_language_targets' if bucket=='indic_retention' else 'native_agent_language_targets'
+                    ledger[key][mode][self._native_language]+=int(targets)
+                if bucket in ledger['source_group_targets'] and self._wave_source_group is not None:
+                    counters=ledger['source_group_targets'][bucket][mode]
+                    counters[self._wave_source_group]=counters.get(self._wave_source_group,0)+int(targets)
+                if bucket=='agentic_customer_service':
+                    counters=ledger['agent_objective_targets'][mode]
+                    counters[self._wave_objective]=counters.get(self._wave_objective,0)+int(targets)
+            work[bucket,kind].extend(rows)
             counted += int(targets); generated += int(produced)
             if counted >= self.update_targets:
                 break
         # Separately normalized OPD and retention objectives. The .2 replay
         # coefficient is distinct from the 20% native token allocation.
-        replay_targets = global_bucket_targets['indic_retention']
-        opd_targets = counted - replay_targets
+        replay_targets=global_objective_targets['retention']
+        native_agent_targets=global_objective_targets['native_agent']
+        opd_targets=global_objective_targets['opd']
         update_start = time.monotonic()
         if self.device.type=='cuda':
             torch.cuda.reset_peak_memory_stats(self.device)
@@ -264,19 +332,24 @@ class PreparedOPDRun(Run):
         lr = self.lr(self.state['step'])
         for group in self.opt.param_groups:
             group['lr'] = group['base_lr'] * lr
-        sums = {key:torch.zeros((),device=self.device) for key in ('replay_ce_sum','conditional_reverse_kl_sum')}
-        for bucket, rows in work.items():
+        sums = {key:torch.zeros((),device=self.device) for key in ('replay_ce_sum','native_agent_ce_sum','conditional_reverse_kl_sum')}
+        bucket_kl={b:torch.zeros((),device=self.device) for b in BUCKETS}
+        for (bucket,kind), rows in work.items():
             for batch in training_batches(rows, self.a.microbatch, 128):
                 mask = self._tensor(batch, 'mask')
                 if not any(row['mask'].any() for row in batch):
                     continue
-                if bucket == 'indic_retention':
+                if kind in ('retention','native_agent'):
                     hidden = self._forward_hidden(batch)
                     target = self._tensor(batch, 'targets').clamp_min(0)
                     values = token_logprobs(hidden, self.model.tok_embeddings.weight, target, mask, chunk=512)
-                    loss = -values.sum()/max(replay_targets, 1)
-                    sums['replay_ce_sum'] -= values.detach().sum()
-                    (self.replay_coefficient*loss).backward()
+                    normalizer=replay_targets if kind=='retention' else native_agent_targets
+                    coefficient=(self.replay_coefficient if kind=='retention' else
+                                 getattr(self.a,'native_agent_coefficient',.2))
+                    loss=-values.sum()/max(normalizer,1)
+                    key='replay_ce_sum' if kind=='retention' else 'native_agent_ce_sum'
+                    sums[key]-=values.detach().sum()
+                    (coefficient*loss).backward()
                 else:
                     with torch.no_grad():
                         teacher_hidden = self._forward_hidden(batch, self.teacher, self.teacher_box)
@@ -284,7 +357,24 @@ class PreparedOPDRun(Run):
                     loss, values = exact_reverse_kl(hidden, self.model.tok_embeddings.weight,
                         teacher_hidden, self.teacher.tok_embeddings.weight, mask, self.support,
                         chunk=512, normalizer=max(opd_targets, 1))
+                    if (getattr(self.a,'trace_every',0) and self.state['step']%self.a.trace_every==0
+                            and bucket not in self._traced_buckets):
+                        self._traced_buckets.add(bucket)
+                        facts=distribution_sample(hidden,self.model.tok_embeddings.weight,
+                            teacher_hidden,self.teacher.tok_embeddings.weight,mask,self.support)
+                        for fact in facts:
+                            row,at=fact['row'],fact['position']
+                            segment=batch[row]['segments'][at]
+                            start=int(np.flatnonzero(batch[row]['segments']==segment)[0])
+                            fact['context_tail']=self.tok.decode(batch[row]['inputs'][max(start,at-128):at+1].tolist(),skip_special_tokens=False)
+                            fact['sampled_next_id']=int(batch[row]['targets'][at])
+                            for key in ('student_top','teacher_top'):
+                                for item in fact[key]:item['token']=self.tok.decode([item['id']],skip_special_tokens=False)
+                        append_trace(self.out/'training-traces',self.dist.rank,dict(event='teacher_supervision',
+                            step=self.state['step'],bucket=bucket,support_sha256=self.support.sha256,
+                            probabilities=facts,teacher_completion_generated=False))
                     sums['conditional_reverse_kl_sum'] += values.sum()
+                    bucket_kl[bucket] += values.sum()
                     loss.backward()
                     del teacher_hidden
                 del hidden, loss, values
@@ -295,23 +385,31 @@ class PreparedOPDRun(Run):
         self.model.clear_fp8_weight_cache()
         self.opt.step()
         self.model.clear_fp8_weight_cache()
-        self.state.update(step=self.state['step']+1, target_budget=budget.state_dict(), mode_targets=mode_targets)
+        self.state.update(step=self.state['step']+1,target_budget=budget.state_dict(),mode_targets=lifetime_modes)
+        if recent:recent.update(budget=scheduler.state_dict(),mode_targets=mode_targets)
         phase_times['update'] = time.monotonic()-update_start
         elapsed = time.monotonic()-start
         if self.dist.on:
             t = torch.tensor(elapsed, device=self.device)
             self.dist.dist.all_reduce(t, op=self.dist.dist.ReduceOp.MAX)
             elapsed = float(t)
-        totals = self.dist.sum([sums['conditional_reverse_kl_sum'], sums['replay_ce_sum']], self.device)
+        totals = self.dist.sum([sums['conditional_reverse_kl_sum'], sums['replay_ce_sum'],sums['native_agent_ce_sum']], self.device)
+        bucket_values=self.dist.sum([bucket_kl[b] for b in BUCKETS],self.device)
         return dict(step=self.state['step'], trained_target_tokens=counted, generated_tokens=generated,
                     seconds=elapsed, trained_target_tokens_per_second=counted/max(elapsed, 1e-9),
                     generated_tokens_per_second=generated/max(elapsed, 1e-9), grad_norm=float(norm),
                     conditional_reverse_kl_sum=totals[0], replay_ce_sum=totals[1],
-                    opd_targets=opd_targets, replay_targets=replay_targets,
+                    opd_targets=opd_targets, replay_targets=replay_targets,native_agent_targets=native_agent_targets,
+                    native_agent_ce_sum=totals[2],
                     replay_coefficient=self.replay_coefficient, allocation=budget.report(),
+                    bucket_kl_mean={b:(v/global_bucket_opd_targets[b] if global_bucket_opd_targets[b] else None)
+                        for b,v in zip(BUCKETS,bucket_values) if b!='indic_retention'},
                     update_base_memory_bytes=update_base_memory,
                     update_peak_memory_bytes=torch.cuda.max_memory_allocated(self.device) if self.device.type=='cuda' else 0,
                     phase_seconds=phase_times,
                     native_language_targets=copy.deepcopy(self.state['native_language_targets']),
                     source_group_targets=copy.deepcopy(self.state['source_group_targets']),
-                    mode_targets=copy.deepcopy(mode_targets))
+                    mode_targets=copy.deepcopy(lifetime_modes),
+                    recent_allocation=scheduler.report() if recent else None,
+                    unique_training_rows={b:len(v) for b,v in recent['seen_ids'].items()} if recent else None,
+                    unique_training_parents={b:len(v) for b,v in recent['seen_parents'].items()} if recent else None)

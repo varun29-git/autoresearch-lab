@@ -7,6 +7,16 @@ import unittest
 
 
 class Supervisor(unittest.TestCase):
+    def test_worker_failure_is_retained_and_cannot_dump_gpu_memory_to_disk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script='import resource,sys; print(resource.getrlimit(resource.RLIMIT_CORE)); print("worker failure",flush=True); sys.exit(7)'
+            result=subprocess.run([sys.executable,'-m','spark_cpt.opd_launch','--output',tmp,
+                '--',sys.executable,'-c',script],capture_output=True,text=True,timeout=8)
+            self.assertEqual(result.returncode,7)
+            log=(Path(tmp)/'worker.log').read_text()
+            self.assertIn('(0, 0)',log)
+            self.assertIn('worker failure',log)
+
     def test_stall_returns_retryable_failure_and_keeps_checkpoint(self):
         with tempfile.TemporaryDirectory() as tmp:
             checkpoint=Path(tmp)/'ckpt-00000001.pt';checkpoint.write_bytes(b'preserved')

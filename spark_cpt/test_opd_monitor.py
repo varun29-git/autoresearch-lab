@@ -19,6 +19,13 @@ class MonitorChecks(unittest.TestCase):
         self.assertIsNone(choice_answer('let A = x and B = 3'))
         self.assertIsNone(choice_answer('Answer: J', allowed='ABCD'))
 
+    def test_native_answer_labels(self):
+        for text in ('उत्तर: C', 'উত্তর: C', 'விடை: C', 'பதில்: C', 'సమాధానం: C', '**సమాధానం: C**',
+                     'ಉತ್ತರ: C', 'જવાબ: C', '**અંતિમ જવાબ: C**', 'उत्तरः C'):
+            self.assertEqual(choice_answer('</think>'+text), 'C')
+        self.assertIsNone(choice_answer('</think>उत्तर: C है क्योंकि'))
+        self.assertIsNone(choice_answer('</think>उत्तर: J', allowed='ABCD'))
+
     def test_paired_evidence_and_native_guard(self):
         old = dict(_outcomes={str(i):True for i in range(36)}, indic_retention=dict(ce=1.))
         new = dict(_outcomes=dict(old['_outcomes']), indic_retention=dict(ce=1.))

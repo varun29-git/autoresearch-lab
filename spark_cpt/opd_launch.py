@@ -14,6 +14,25 @@ import signal
 import subprocess
 import sys
 import time
+import resource
+import threading
+
+
+def tee_worker(stream, output, maximum_bytes=32<<20):
+    """Keep crash diagnostics even if Kubernetes later garbage-collects a pod."""
+    path=Path(output)/'worker.log'
+    handle=path.open('ab')
+    try:
+        for line in iter(stream.readline,b''):
+            if handle.tell()+len(line)>maximum_bytes:
+                handle.close()
+                previous=path.with_suffix('.log.1')
+                path.replace(previous)
+                handle=path.open('ab')
+            handle.write(line);handle.flush()
+            sys.stdout.buffer.write(line);sys.stdout.buffer.flush()
+    finally:
+        handle.close()
 
 
 def terminate(child, grace=30):
@@ -45,6 +64,9 @@ def main(argv=None):
         parser.error('trainer command required')
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
+    # AMD's GPU runtime obeys RLIMIT_CORE too. A dump of model/KV memory can
+    # exceed all checkpoint headroom and evict otherwise healthy jobs.
+    resource.setrlimit(resource.RLIMIT_CORE,(0,0))
     requested = []
     def stop(sig, _):
         if not requested:
@@ -53,7 +75,10 @@ def main(argv=None):
         print(json.dumps(dict(event='supervisor_stop_requested', signal=sig)), flush=True)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    child = subprocess.Popen(command, start_new_session=True)
+    child = subprocess.Popen(command, start_new_session=True,stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT)
+    logger=threading.Thread(target=tee_worker,args=(child.stdout,output),daemon=True)
+    logger.start()
     last_progress = time.monotonic()
     last_stamp = None
     while child.poll() is None:
@@ -75,6 +100,7 @@ def main(argv=None):
             terminate(child, args.kill_grace_seconds)
             return 124
         time.sleep(1)
+    logger.join(timeout=10)
     print(json.dumps(dict(event='supervisor_exit', returncode=child.returncode)), flush=True)
     return child.returncode
 

@@ -55,6 +55,37 @@ def assistant_call(name, args):
         {'type':'function','function':{'name':name,'arguments':args}}]}
 
 
+ACTION_POLICY = ('Tool calls may be accompanied by brief explanatory prose. '
+                 'Prose alone never performs an operation. Never claim that an '
+                 'operation succeeded without its authoritative tool result. '
+                 'All verification, confirmation, tool-schema and write-safety rules still apply.')
+
+
+def action_messages(messages, allow_commentary=False):
+    import copy
+    messages=copy.deepcopy(messages)
+    if allow_commentary:
+        if not messages or messages[0]['role']!='system':
+            raise ValueError('agent action policy requires its system message')
+        messages[0]['content']+='\n\n'+ACTION_POLICY
+    return messages
+
+
+def action_calls(text, schemas=None, *, allow_commentary=False):
+    """Optional native assistant prose, retaining strict complete tool blocks.
+
+    Unmatched markup is never ignored. The gateway still independently checks
+    registered tool names, argument schemas and authorization/state transitions.
+    """
+    if not allow_commentary:return strict_calls(text,schemas)
+    blocks=list(CALL.finditer(text))
+    outside=CALL.sub('',text).strip()
+    if not blocks or len(outside)>2048 or any(marker in outside for marker in
+            ('<tool','</tool','<arg','</arg','<|','<｜','<think>','</think>')):
+        raise ValueError('unparsed_action_text')
+    return strict_calls(''.join(block.group(0) for block in blocks),schemas)
+
+
 class Template:
     def __init__(self, template, tokenizer):
         from jinja2.sandbox import ImmutableSandboxedEnvironment
@@ -71,14 +102,16 @@ class Template:
         if isinstance(value,list):return any(self.forged(v) for v in value)
         return False
 
-    def text(self, messages, tools, generation=False):
+    def text(self, messages, tools, generation=False, mode='off'):
+        if mode not in ('off','low','high'):raise ValueError('unknown thinking mode')
         def fail(message): raise ValueError(message)
-        return self.template.render(messages=messages, tools=tools or None, enable_thinking=False,
+        return self.template.render(messages=messages, tools=tools or None, enable_thinking=mode!='off',
+                                    reasoning_effort=mode if mode!='off' else 'low',
                                     add_generation_prompt=generation, raise_exception=fail)
 
-    def prompt(self, messages, tools):
-        text = self.text(messages, tools, True)
-        if not text.endswith('</think>'): raise ValueError('generation_prompt_mismatch')
+    def prompt(self, messages, tools, mode='off'):
+        text = self.text(messages, tools, True, mode)
+        if not text.endswith('</think>' if mode=='off' else '<think>'): raise ValueError('generation_prompt_mismatch')
         return self.tok.encode(text,add_special_tokens=False).ids
 
     def render(self, messages, tools):

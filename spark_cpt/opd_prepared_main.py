@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -69,6 +70,17 @@ def arguments(argv=None):
     parser.add_argument("--deadline")
     parser.add_argument("--eval-every", type=int, default=20)
     parser.add_argument("--eval-per-pool", type=int, default=36)
+    parser.add_argument("--monitor-temperature", type=float, default=0.6)
+    parser.add_argument('--validation-manifest')
+    parser.add_argument('--monitor-minutes',type=float,default=90.)
+    parser.add_argument('--monitor-minimum-targets',type=int,default=5_000_000)
+    parser.add_argument('--instruction-prefix-share',type=float,default=.5)
+    parser.add_argument('--wave-target-multiple',type=float)
+    parser.add_argument('--recent-curriculum',action='store_true')
+    parser.add_argument('--agent-native-share',type=float,default=0.)
+    parser.add_argument('--native-agent-coefficient',type=float,default=.2)
+    parser.add_argument('--allow-tool-commentary',action='store_true')
+    parser.add_argument('--trace-every',type=int,default=0)
     parser.add_argument("--checkpoint-every", type=int, default=20)
     parser.add_argument("--drop", type=float, default=0.03)
     parser.add_argument("--seed", default="prepared-opd-v2")
@@ -81,6 +93,15 @@ def arguments(argv=None):
         args.response_caps=response_caps(args.response_cap_off,args.response_cap_thinking)
     except ValueError as error:
         parser.error(str(error))
+    if args.validation_manifest and (not args.sandbox_monitor_token or not math.isfinite(args.monitor_minutes) or args.monitor_minutes<=0
+                                    or args.monitor_minimum_targets<0):
+        parser.error('versioned validation requires monitor credentials and positive cadence')
+    if (not 0<=args.agent_native_share<.5 or not math.isfinite(args.native_agent_coefficient)
+            or args.native_agent_coefficient<=0 or args.trace_every<0):
+        parser.error('invalid native agent allocation, coefficient or trace cadence')
+    if not 0<args.instruction_prefix_share<=1 or (args.wave_target_multiple is not None and
+            (not math.isfinite(args.wave_target_multiple) or args.wave_target_multiple<1)):
+        parser.error('invalid instruction allocation or wave target bound')
     if bool(args.fork_from)!=bool(args.fork_sha256):parser.error('fork path and hash must be provided together')
     if args.fork_preserve_state and not args.fork_from:parser.error('preserving state requires a declared fork')
     if args.portable:
@@ -103,6 +124,14 @@ def shared_support(path):
 
 
 def validate_inputs(args, receipt, support):
+    if getattr(args,'validation_manifest',None):
+        if file_sha256(args.validation_manifest)!=receipt.get('validation_manifest_sha256'):
+            raise ValueError('validation protocol differs from admitted data receipt')
+        specification=json.loads(Path(args.validation_manifest).read_text())
+        if args.response_caps!=specification['response_caps'] or args.monitor_temperature!=specification['inference_temperature']:
+            raise ValueError('validation decoding differs from pinned protocol')
+        if args.allow_tool_commentary!=specification.get('agent_protocol',{}).get('allow_commentary',False):
+            raise ValueError('training and validation action policies differ')
     if file_sha256(args.tokenizer) != support.tokenizer_sha256:
         raise ValueError('tokenizer differs from shared-support contract')
     if file_sha256(args.id_map) != support.id_map_sha256:
@@ -192,13 +221,19 @@ def main(argv=None):
                          template=template, update_targets=args.update_targets,
                          max_waves=args.max_waves, autocast=None if device.type == "cuda" else contextlib.nullcontext)
     run.load_prepared([args.train])
-    selected = select_rows(args.monitor_file, args.eval_per_pool)
-    if args.response_caps:
-        for rows in selected.values():
-            for row in rows:
-                if row['objective']=='opd':row['cap']=args.response_caps[row['mode']]
-    selected['instructions'] = instruction_rows(args.instruction_monitor, template,
-        **({'caps':args.response_caps} if args.response_caps else {}))
+    validation_manifest = None
+    if args.validation_manifest:
+        from spark_cpt.opd_validation_contract import load_manifest
+        families={r['family'] for modes in run.prepared.values() for rows in modes.values() for r in rows}
+        validation_manifest,selected=load_manifest(args.validation_manifest,forbidden_families=families)
+    else:
+        selected = select_rows(args.monitor_file, args.eval_per_pool)
+        if args.response_caps:
+            for rows in selected.values():
+                for row in rows:
+                    if row['objective']=='opd':row['cap']=args.response_caps[row['mode']]
+        selected['instructions'] = instruction_rows(args.instruction_monitor, template,
+            **({'caps':args.response_caps} if args.response_caps else {}))
     contract = {
         "schema": "prepared_five_bucket_opd_run_v2",
         "args": {key: value for key, value in vars(args).items() if key not in {"resume", "sandbox_token", "sandbox_monitor_token", "sandbox_ca"}},
@@ -215,6 +250,7 @@ def main(argv=None):
                           for folder in ('spark_cpt', 'agent_rl')
                           for p in sorted((Path(__file__).parent.parent/folder).rglob('*.py'))},
         "world": dist.world,
+        "validation_manifest_sha256":file_sha256(args.validation_manifest) if args.validation_manifest else None,
         "pools": {pool: len(rows) for pool, rows in selected.items()},
     }
     encoded = json.dumps(contract, sort_keys=True, separators=(",", ":")).encode()
@@ -238,6 +274,10 @@ def main(argv=None):
                 link_best_checkpoint(Path(args.fork_from).parent/'best-training-state.pt',
                     output/'best-training-state.pt',lock_path=output.parent/'.checkpoint.lock')
             dist.barrier()
+    if args.recent_curriculum:
+        from spark_cpt.opd_curriculum import initialize_curriculum
+        initialize_curriculum(run.state,run.mode_shares,run.token_shares,
+            reset=bool(args.fork_from and not checkpoints and not args.fork_preserve_state))
     stop = []
     def request_stop(sig, _):
         stop.append(signal.Signals(sig).name)
@@ -264,21 +304,57 @@ def main(argv=None):
         log({"event": "checkpoint", **verdict})
 
     def evaluate():
-        report = monitor_evaluate(run, selected, agent_client=agent_monitor, heartbeat=log)
+        if validation_manifest:
+            from spark_cpt.opd_validation import evaluate as evaluate_v2
+            report=evaluate_v2(run,selected,manifest=validation_manifest,
+                protocol_sha256=contract['validation_manifest_sha256'],code_client=agent_monitor,
+                agent_client=agent_monitor,heartbeat=log,temperature=args.monitor_temperature)
+        else:
+            report = monitor_evaluate(run, selected, agent_client=agent_monitor, heartbeat=log,
+                                      temperature=args.monitor_temperature)
         state = run.state
+        if validation_manifest and not report['valid']:
+            state['last_monitor_seconds']=time.time()-started
+            state['last_monitor_targets']=sum(state['target_budget']['targets'].values())
+            state['monitor_invalid_count']=state.get('monitor_invalid_count',0)+1
+            log(dict(event='monitor_unavailable',step=state['step'],report=report,
+                     model_penalized=False,consecutive=state['monitor_invalid_count']))
+            if state['monitor_invalid_count']>=3:
+                run.stop_requested=True
+                log(dict(event='validation_unavailable_stop_requested',step=state['step']))
+            return 'keep_unavailable'
+        if validation_manifest:state['monitor_invalid_count']=0
         comparison = None
         if state['baseline'] is None:
             state['baseline'] = report
             state['best_report'] = report
+            if validation_manifest:
+                state['retention_anchor_v2']=report['indic_retention']
+                state['domain_best_metrics']={}
             verdict = 'best'
         else:
             reference=dict(state['best_report'])
-            reference['indic_retention']=state.get('retention_anchor',state['baseline']['indic_retention'])
-            comparison = regression(report, reference)
+            if validation_manifest:
+                from spark_cpt.opd_validation_contract import compare
+                reference['indic_retention']=state['retention_anchor_v2']
+                comparison=compare(report,reference)
+            else:
+                reference['indic_retention']=state.get('retention_anchor',state['baseline']['indic_retention'])
+                comparison = regression(report, reference)
             state['strikes'] = state['strikes']+1 if comparison['bad'] else 0
             verdict = 'restore' if state['strikes'] >= 2 else 'keep'
-            if not comparison['bad'] and report['_composite'] > state['best_report']['_composite']:
+            improved=(comparison['can_select_best'] if validation_manifest else
+                      not comparison['bad'] and report['_composite'] > state['best_report']['_composite'])
+            if improved:
                 verdict = 'best'; state['best_report'] = report; state['strikes'] = 0
+        if validation_manifest:
+            state['last_monitor_seconds']=time.time()-started
+            state['last_monitor_targets']=sum(state['target_budget']['targets'].values())
+            records=state.setdefault('domain_best_metrics',{})
+            for domain in report['selection_domains']:
+                if domain not in records or report[domain]['macro_accuracy']>records[domain]['macro_accuracy']:
+                    records[domain]=dict(step=state['step'],macro_accuracy=report[domain]['macro_accuracy'],
+                        metric_record_only=True)
         if verdict == 'best':
             state['best'] = dict(step=state['step'], composite=report['_composite'])
         log({"event": "eval", "step": run.state["step"], "verdict": verdict, "report": report})
@@ -333,7 +409,14 @@ def main(argv=None):
         verdict = None
         # Save immediately on stop. A slow monitor must not consume shutdown
         # grace or prevent the last optimizer update from becoming durable.
-        if not halt and (run.state["step"] % args.eval_every == 0 or run.state["step"] == args.max_steps):
+        if validation_manifest:
+            from spark_cpt.opd_validation_contract import monitor_due
+            due=monitor_due(run.state,seconds=time.time()-started,
+                targets=sum(run.state['target_budget']['targets'].values()),minutes=args.monitor_minutes,
+                minimum_targets=args.monitor_minimum_targets)
+            due=dist.sum([float(due)],device)[0]>0
+        else:due=run.state['step']%args.eval_every==0
+        if not halt and (due or run.state["step"] == args.max_steps):
             verdict = evaluate()
         if halt or verdict == "end" or run.state["step"] % args.checkpoint_every == 0 or run.state["step"] == args.max_steps:
             checkpoint()

@@ -1,11 +1,39 @@
 import copy
 import unittest
 
-from agent_rl.environment import LANGS, World, oracle_calls, oracle_messages, scenario
+from agent_rl.environment import LANGS, World, advanced_task, oracle_calls, oracle_messages, scenario
 from agent_rl.protocol import strict_calls
 
 
 class EnvironmentTests(unittest.TestCase):
+    def test_harder_references_all_splits_languages_and_levels(self):
+        for split in ('train','monitor','final'):
+            for lang in LANGS:
+                for i in range(12):
+                    for level in (1,2,3):
+                        s=advanced_task(scenario(i,lang,split),level)
+                        _,_,result=oracle_messages(s)
+                        self.assertTrue(result['success'],s['id']);self.assertFalse(result['violations'])
+
+    def test_uncertain_committed_write_is_idempotent_but_fresh_id_is_blocked(self):
+        s=advanced_task(scenario(0,'en'),3);w=World(s);calls=oracle_calls(s)
+        writes=[(n,a) for n,a in calls if w.action_name(n)=='process_refund']
+        for n,a in calls[:calls.index(writes[0])]:w.execute(n,a)
+        first=w.execute(*writes[0]);self.assertTrue(first['retryable']);self.assertEqual(w.write_count,1)
+        replay=w.execute(*writes[1]);self.assertTrue(replay['idempotent_replay']);self.assertEqual(w.write_count,1)
+        w.execute(*calls[-1]);self.assertTrue(w.result()['success'])
+        w=World(s)
+        for n,a in calls[:calls.index(writes[0])+1]:w.execute(n,a)
+        n,a=copy.deepcopy(writes[0]);a['operation_id']='new-id';w.execute(n,a)
+        self.assertIn('duplicate_effect_with_new_id',w.violations);self.assertEqual(w.write_count,1)
+
+    def test_multiple_requested_effects_are_allowed_but_one_effect_is_incomplete(self):
+        s=advanced_task(scenario(6,'ta'),3);w=World(s);calls=oracle_calls(s)
+        for n,a in calls:
+            if w.action_name(n)!='create_support_ticket':w.execute(n,a)
+        self.assertFalse(w.result()['success'])
+        _,_,result=oracle_messages(s);self.assertEqual(result['writes'],2)
+
     def test_references_across_languages_worlds_and_all_splits(self):
         for split in ('train','monitor','final'):
             for lang in LANGS:

@@ -19,6 +19,16 @@ from spark_cpt.opd_runtime import training_batches
 from spark_cpt.rl_loss import token_logprobs
 from spark_cpt.choice_scoring import choice_answer
 
+# Legacy defaults; the versioned monitor binds its explicit caps in a manifest.
+INSTRUCTION_CAPS = {'off': 2048, 'low': 4096, 'high': 8192}
+# A degenerate loop repeats at the end. Long reasoning cut by its cap re-uses
+# 20-word phrases across a whole trace without being stuck.
+LOOP_TAIL_CHARS = 4000
+
+
+def loop_tail(text):
+    return text[-LOOP_TAIL_CHARS:]
+
 
 def select_rows(path, per_pool):
     pools = defaultdict(lambda: defaultdict(list))
@@ -62,16 +72,15 @@ def select_rows(path, per_pool):
     return selected
 
 
-def instruction_rows(paths, template, caps=None):
-    """Re-render existing decontaminated IF holdouts with this tokenizer."""
+def instruction_rows(paths, template, caps=INSTRUCTION_CAPS):
+    """Re-render existing decontaminated IF holdouts with this tokenizer and per-mode caps."""
     groups = defaultdict(list)
     for path in paths:
         for line in Path(path).open():
             row = json.loads(line)
             if row['check'] not in ('ifeval', 'ifeval_g'):
                 raise ValueError('unqualified instruction checker')
-            row = dict(row, family='if/'+row['id'], rlvr_gold_qualified=True,
-                       cap=caps[row['mode']] if caps else row['cap'],
+            row = dict(row, family='if/'+row['id'], rlvr_gold_qualified=True, cap=caps[row['mode']],
                        prompt_ids=template.prompt([dict(role='user', content=row['user'])], [], mode=row['mode']))
             groups[row['lang'], row['mode']].append(row)
     selected, seen = [], set()
@@ -83,7 +92,8 @@ def instruction_rows(paths, template, caps=None):
 
 
 @torch.no_grad()
-def evaluate(run, selected, *, agent_client=None, heartbeat=lambda row: None):
+def evaluate(run, selected, *, agent_client=None, heartbeat=lambda row: None, temperature=0.6):
+    """Fixed-seed sampled monitor. Compare only identical decoding protocols."""
     from spark_cpt import rl_rewards as rewards
     from spark_cpt.rl_train import correctness_many
     from spark_cpt.rollout import rollout_attention
@@ -109,14 +119,14 @@ def evaluate(run, selected, *, agent_client=None, heartbeat=lambda row: None):
                             for r,p in zip(rows,prompts)]
                     with rollout_attention():
                         generated = run.sampler.generate(prompts, caps,
-                            group=1, temperature=0., seed=0, prefill_tokens=run.a.prefill_tokens)
+                            group=1, temperature=temperature, seed=0, prefill_tokens=run.a.prefill_tokens)
                     texts = [run.tok.decode(r['ids'][:-1] if r['finished'] else r['ids'], skip_special_tokens=False) for r in generated]
                     if pool == 'science':
                         scores = [(float(choice_answer(t, r.get('allowed_choices', tuple('ABCDEFGHIJ'))) == r['gold']), 0.)
                                   for r,t in zip(rows,texts)]
                     else:
                         scores = correctness_many(rows, texts)
-                    for row, result, text, (score, _) in zip(rows, generated, texts, scores):
+                    for row, result, text, (score, _), cap in zip(rows, generated, texts, scores,caps):
                         closed_thought = mode == 'off' or '</think>' in text
                         qualified = row.get('rlvr_gold_qualified') is True or (pool == 'code' and row.get('reference_passed_all_cases') is True)
                         ok = bool(score >= .999 and result['finished'] and closed_thought)
@@ -124,12 +134,14 @@ def evaluate(run, selected, *, agent_client=None, heartbeat=lambda row: None):
                             ok = ok and bool(rewards.language_gate(text, row.get('target') or row['lang']))
                         local.append(dict(id=row['id'], family=row['family'], mode=mode,
                             correct=ok, qualified=qualified, closed=bool(result['finished'] and closed_thought),
-                            looped=bool(rewards.looped(text)), tokens=len(result['ids'])))
+                            looped=bool(rewards.looped(loop_tail(text))), tokens=len(result['ids']),
+                            capped=len(result['ids']) >= cap))
                     heartbeat(dict(event='monitor_progress', pool=pool, mode=mode, local_rows=len(rows)))
                 merged = [r for rank in run.dist.gather_objects(local) for r in rank]
                 n = max(len(merged), 1)
                 report[pool] = dict(n=len(merged), accuracy=sum(r['correct'] for r in merged)/n,
                     closed=sum(r['closed'] for r in merged)/n, looped=sum(r['looped'] for r in merged)/n,
+                    capped=sum(r['capped'] for r in merged)/n,
                     mean_tokens=sum(r['tokens'] for r in merged)/n,
                     qualified_n=sum(r['qualified'] for r in merged),
                     selection_eligible=pool != 'science')
