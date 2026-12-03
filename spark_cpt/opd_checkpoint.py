@@ -57,36 +57,11 @@ def save_exact(run, *, contract_sha256, lock_path, reserve_bytes, buffer_bytes,
     rank_states = run.dist.gather_objects(dict(rank=run.dist.rank, rng=rank_rng(run.device)))
     verdict = [None]
     if run.dist.rank == 0:
-        path = run.out/f'ckpt-{run.state["step"]:08d}.pt'
         try:
-            run.out.mkdir(parents=True, exist_ok=True)
-            with checkpoint_lock(lock_path):
-                previous = sorted(run.out.glob('ckpt-????????.pt'))
-                if any(p.is_symlink() for p in previous) or path.is_symlink():
-                    raise ValueError('unexpected checkpoint symlink')
-                if path.exists():
-                    raise ValueError('checkpoint step already exists; do not overwrite its resume point')
-                payload = dict(schema='prepared_opd_exact_checkpoint_v1',
-                    model=run.model.state_dict(), optimizer=run.opt.state_dict(),
-                    run_state=copy.deepcopy(run.state), controller_state=controller_state,
-                    rank_states=rank_states, world_size=run.dist.world,
-                    contract_sha256=contract_sha256, support_sha256=run.support.sha256)
-                estimated = int(storage_bytes(payload)*1.02) + 64*2**20
-                free = shutil.disk_usage(run.out).free
-                required = reserve_bytes+buffer_bytes+other_pending_bytes+estimated
-                if free < required:
-                    raise CheckpointSpaceError(f'{free} bytes free; exact-state save requires {required}')
-                if pinned_copy:
-                    from torch.utils.serialization import config as serialization_config
-                    copying=serialization_config.patch({'save.use_pinned_memory_for_d2h': True})
-                else:
-                    copying=contextlib.nullcontext()
-                with copying:
-                    atomic_save(path, payload)
-                for old in sorted(run.out.glob('ckpt-????????.pt'))[:-2]:
-                    old.unlink()
-                verdict[0] = dict(ok=True, path=str(path), estimated_bytes=estimated,
-                                  optimizer_precision='unmodified', retained_resume_points=2)
+            payload = exact_payload(run,rank_states,contract_sha256,controller_state)
+            verdict[0] = publish_exact_payload(run.out,payload,lock_path=lock_path,
+                reserve_bytes=reserve_bytes,buffer_bytes=buffer_bytes,
+                other_pending_bytes=other_pending_bytes,pinned_copy=pinned_copy)
         except Exception as error:
             verdict[0] = dict(ok=False, error=type(error).__name__+': '+str(error))
     if run.dist.on:
@@ -94,6 +69,42 @@ def save_exact(run, *, contract_sha256, lock_path, reserve_bytes, buffer_bytes,
     if not verdict[0]['ok']:
         raise RuntimeError('coordinated checkpoint stop: '+verdict[0]['error'])
     return verdict[0]
+
+
+def exact_payload(run, rank_states, contract_sha256, controller_state=None):
+    return dict(schema='prepared_opd_exact_checkpoint_v1',
+        model=run.model.state_dict(),optimizer=run.opt.state_dict(),
+        run_state=copy.deepcopy(run.state),controller_state=copy.deepcopy(controller_state),
+        rank_states=rank_states,world_size=run.dist.world,
+        contract_sha256=contract_sha256,support_sha256=run.support.sha256)
+
+
+def publish_exact_payload(out, payload, *, lock_path, reserve_bytes, buffer_bytes,
+                          other_pending_bytes=0, pinned_copy=False):
+    """One writer, the original atomic format, and unchanged rolling-two policy."""
+    if min(reserve_bytes,buffer_bytes,other_pending_bytes)<0:
+        raise ValueError('negative storage policy')
+    out=Path(out);out.mkdir(parents=True,exist_ok=True)
+    path=out/f'ckpt-{payload["run_state"]["step"]:08d}.pt'
+    with checkpoint_lock(lock_path):
+        previous=sorted(out.glob('ckpt-????????.pt'))
+        if any(p.is_symlink() for p in previous) or path.is_symlink():
+            raise ValueError('unexpected checkpoint symlink')
+        if path.exists():
+            raise ValueError('checkpoint step already exists; do not overwrite its resume point')
+        estimated=int(storage_bytes(payload)*1.02)+64*2**20
+        free=shutil.disk_usage(out).free
+        required=reserve_bytes+buffer_bytes+other_pending_bytes+estimated
+        if free<required:
+            raise CheckpointSpaceError(f'{free} bytes free; exact-state save requires {required}')
+        if pinned_copy:
+            from torch.utils.serialization import config as serialization_config
+            copying=serialization_config.patch({'save.use_pinned_memory_for_d2h':True})
+        else:copying=contextlib.nullcontext()
+        with copying:atomic_save(path,payload)
+        for old in sorted(out.glob('ckpt-????????.pt'))[:-2]:old.unlink()
+    return dict(ok=True,path=str(path),estimated_bytes=estimated,
+        optimizer_precision='unmodified',retained_resume_points=2)
 
 
 def restore_exact(run, path, *, contract_sha256, performance_transition=None):

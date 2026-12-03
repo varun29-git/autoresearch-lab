@@ -85,6 +85,7 @@ def arguments(argv=None):
     parser.add_argument('--rollout-engine',choices=('host','graph'),default='host')
     parser.add_argument('--flash-prefill',action='store_true')
     parser.add_argument('--pinned-checkpoint-copy',action='store_true')
+    parser.add_argument('--async-checkpoints',action='store_true')
     parser.add_argument('--performance-transition')
     parser.add_argument('--performance-transition-sha256')
     parser.add_argument("--checkpoint-every", type=int, default=20)
@@ -112,6 +113,8 @@ def arguments(argv=None):
     if args.fork_preserve_state and not args.fork_from:parser.error('preserving state requires a declared fork')
     if bool(args.performance_transition) != bool(args.performance_transition_sha256):
         parser.error('performance transition requires a pinned receipt')
+    if args.async_checkpoints and args.pinned_checkpoint_copy:
+        parser.error('asynchronous checkpoints use their own qualified CPU staging policy')
     if args.portable:
         args.precision = "bf16"
     if args.deadline:
@@ -312,7 +315,23 @@ def main(argv=None):
             handle.write(json.dumps(row) + "\n")
         print(json.dumps(row), flush=True)
 
-    def checkpoint():
+    writer=None
+    if args.async_checkpoints:
+        from spark_cpt.opd_async_checkpoint import AsyncExactCheckpointer
+        writer=AsyncExactCheckpointer(run,contract_sha256=contract['contract_sha256'],
+            lock_path=output.parent/'.checkpoint.lock',reserve_bytes=args.reserve_gib*2**30,
+            buffer_bytes=4*2**30,log=log)
+
+    def checkpoint(background=False):
+        if writer is not None:
+            if writer.pending_step==run.state['step']:
+                if not background:writer.poll(wait=True)
+                return
+            writer.poll(wait=True)
+            if (output/f'ckpt-{run.state["step"]:08d}.pt').exists():return
+            writer.submit()
+            if not background:writer.poll(wait=True)
+            return
         # A final boundary may already have been saved by periodic cadence.
         if (output/f'ckpt-{run.state["step"]:08d}.pt').exists():
             return
@@ -414,6 +433,7 @@ def main(argv=None):
         checkpoint()
     run.event = log
     while run.state["step"] < args.max_steps:
+        if writer is not None:writer.poll(wait=False)
         try:
             result = run.step_prepared()
         except StopIteration:
@@ -439,11 +459,13 @@ def main(argv=None):
         if not halt and (due or run.state["step"] == args.max_steps):
             verdict = evaluate()
         if halt or verdict == "end" or run.state["step"] % args.checkpoint_every == 0 or run.state["step"] == args.max_steps:
-            checkpoint()
+            checkpoint(background=args.async_checkpoints and not (halt or verdict=='end'
+                or run.state['step']==args.max_steps))
         if halt or verdict == "end":
             log({"event": "stopped", "reason": stop[:1] or ["time budget"]})
             break
     checkpoint()
+    if writer is not None:writer.close()
     log({"event": "end", "step": run.state["step"], "best": run.state["best"]})
     if dist.on:
         dist.dist.destroy_process_group()

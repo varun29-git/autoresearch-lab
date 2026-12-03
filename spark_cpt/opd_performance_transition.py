@@ -14,13 +14,15 @@ from pathlib import Path
 from terminus.hashing import file_sha256
 
 
-ARGUMENTS = frozenset(('hours', 'deadline', 'opd_head', 'rollout_engine', 'flash_prefill', 'pinned_checkpoint_copy'))
+ARGUMENTS = frozenset(('hours', 'deadline', 'opd_head', 'rollout_engine', 'flash_prefill', 'pinned_checkpoint_copy',
+    'async_checkpoints'))
 SOURCES = frozenset(('spark_cpt/rollout.py', 'spark_cpt/decode_kernels.py',
     'spark_cpt/rollout_prefill.py', 'spark_cpt/opd_fused_head.py',
     'spark_cpt/opd_fused_head_kernel.py', 'spark_cpt/opd_objective.py',
     'spark_cpt/opd_prepared.py', 'spark_cpt/opd_prepared_main.py',
     'spark_cpt/opd_checkpoint.py', 'spark_cpt/opd_performance_transition.py',
-    'spark_cpt/test_opd_speed.py', 'spark_cpt/test_opd_performance_transition.py'))
+    'spark_cpt/test_opd_speed.py', 'spark_cpt/test_opd_performance_transition.py',
+    'spark_cpt/opd_async_checkpoint.py', 'spark_cpt/test_opd_async_checkpoint.py'))
 
 
 def contract_digest(document):
