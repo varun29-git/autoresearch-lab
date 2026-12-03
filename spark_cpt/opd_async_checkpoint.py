@@ -5,15 +5,22 @@ Only disk serialization overlaps the next update. Exactly one snapshot may be
 in flight; durable completion and failures are coordinated across both ranks.
 """
 from concurrent.futures import ThreadPoolExecutor
+import math
 import time
 
 from spark_cpt.opd_checkpoint import rank_rng, exact_payload, publish_exact_payload
+from specialist_rl.checkpoint_io import CheckpointSpaceError
 
 
 class AsyncExactCheckpointer:
     def __init__(self, run, *, contract_sha256, lock_path, reserve_bytes, buffer_bytes,
-                 log=lambda row:None):
+                 log=lambda row:None, space_wait_seconds=0., space_retry_seconds=15.):
+        if (not math.isfinite(space_wait_seconds) or space_wait_seconds<0
+                or not math.isfinite(space_retry_seconds) or space_retry_seconds<=0):
+            raise ValueError('invalid checkpoint space-wait budget')
         self.run,self.log=run,log
+        self.space_wait_seconds=space_wait_seconds
+        self.space_retry_seconds=space_retry_seconds
         self.contract_sha256=contract_sha256
         self.policy=dict(lock_path=lock_path,reserve_bytes=reserve_bytes,buffer_bytes=buffer_bytes)
         self.pool=ThreadPoolExecutor(max_workers=1) if run.dist.rank==0 else None
@@ -60,7 +67,18 @@ class AsyncExactCheckpointer:
                 staging=time.monotonic()-start
                 def publish():
                     begin=time.monotonic()
-                    result=publish_exact_payload(run.out,staged,**self.policy)
+                    deadline=begin+self.space_wait_seconds
+                    while True:
+                        try:
+                            result=publish_exact_payload(run.out,staged,**self.policy)
+                            break
+                        except CheckpointSpaceError as error:
+                            remaining=deadline-time.monotonic()
+                            if remaining<=0:raise
+                            self.log(dict(event='checkpoint_space_wait',step=staged['run_state']['step'],
+                                remaining_seconds=remaining,error=str(error),
+                                reserve_and_retention_unchanged=True))
+                            time.sleep(min(self.space_retry_seconds,remaining))
                     return dict(**result,staging_seconds=staging,write_seconds=time.monotonic()-begin)
                 self.future=self.pool.submit(publish)
                 verdict=dict(ok=True,step=run.state['step'],staging_seconds=staging)

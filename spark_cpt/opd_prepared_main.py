@@ -86,6 +86,7 @@ def arguments(argv=None):
     parser.add_argument('--flash-prefill',action='store_true')
     parser.add_argument('--pinned-checkpoint-copy',action='store_true')
     parser.add_argument('--async-checkpoints',action='store_true')
+    parser.add_argument('--checkpoint-space-wait-seconds',type=float,default=0.)
     parser.add_argument('--performance-transition')
     parser.add_argument('--performance-transition-sha256')
     parser.add_argument("--checkpoint-every", type=int, default=20)
@@ -115,6 +116,9 @@ def arguments(argv=None):
         parser.error('performance transition requires a pinned receipt')
     if args.async_checkpoints and args.pinned_checkpoint_copy:
         parser.error('asynchronous checkpoints use their own qualified CPU staging policy')
+    if (not math.isfinite(args.checkpoint_space_wait_seconds) or args.checkpoint_space_wait_seconds<0
+            or args.checkpoint_space_wait_seconds>900 or args.checkpoint_space_wait_seconds and not args.async_checkpoints):
+        parser.error('checkpoint space wait requires asynchronous publication and a budget in [0,900] seconds')
     if args.portable:
         args.precision = "bf16"
     if args.deadline:
@@ -320,7 +324,7 @@ def main(argv=None):
         from spark_cpt.opd_async_checkpoint import AsyncExactCheckpointer
         writer=AsyncExactCheckpointer(run,contract_sha256=contract['contract_sha256'],
             lock_path=output.parent/'.checkpoint.lock',reserve_bytes=args.reserve_gib*2**30,
-            buffer_bytes=4*2**30,log=log)
+            buffer_bytes=4*2**30,log=log,space_wait_seconds=args.checkpoint_space_wait_seconds)
 
     def checkpoint(background=False):
         if writer is not None:
