@@ -321,6 +321,16 @@ class PreparedOPDRun(Run):
         native_agent_targets=global_objective_targets['native_agent']
         opd_targets=global_objective_targets['opd']
         update_start = time.monotonic()
+        gpu_events = defaultdict(list)
+        def timed(name, function):
+            if self.device.type != 'cuda':
+                return function()
+            begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            begin.record()
+            result = function()
+            end.record()
+            gpu_events[name].append((begin, end))
+            return result
         if self.device.type=='cuda':
             torch.cuda.reset_peak_memory_stats(self.device)
             update_base_memory=torch.cuda.memory_allocated(self.device)
@@ -340,23 +350,25 @@ class PreparedOPDRun(Run):
                 if not any(row['mask'].any() for row in batch):
                     continue
                 if kind in ('retention','native_agent'):
-                    hidden = self._forward_hidden(batch)
+                    hidden = timed('student_forward',lambda:self._forward_hidden(batch))
                     target = self._tensor(batch, 'targets').clamp_min(0)
-                    values = token_logprobs(hidden, self.model.tok_embeddings.weight, target, mask, chunk=512)
+                    values = timed('replay_head',lambda:token_logprobs(hidden,
+                        self.model.tok_embeddings.weight, target, mask, chunk=512))
                     normalizer=replay_targets if kind=='retention' else native_agent_targets
                     coefficient=(self.replay_coefficient if kind=='retention' else
                                  getattr(self.a,'native_agent_coefficient',.2))
                     loss=-values.sum()/max(normalizer,1)
                     key='replay_ce_sum' if kind=='retention' else 'native_agent_ce_sum'
                     sums[key]-=values.detach().sum()
-                    (coefficient*loss).backward()
+                    timed('backward',lambda:(coefficient*loss).backward())
                 else:
                     with torch.no_grad():
-                        teacher_hidden = self._forward_hidden(batch, self.teacher, self.teacher_box)
-                    hidden = self._forward_hidden(batch)
-                    loss, values = exact_reverse_kl(hidden, self.model.tok_embeddings.weight,
+                        teacher_hidden = timed('teacher_forward',lambda:self._forward_hidden(batch, self.teacher, self.teacher_box))
+                    hidden = timed('student_forward',lambda:self._forward_hidden(batch))
+                    loss, values = timed('opd_head',lambda:exact_reverse_kl(hidden, self.model.tok_embeddings.weight,
                         teacher_hidden, self.teacher.tok_embeddings.weight, mask, self.support,
-                        chunk=512, normalizer=max(opd_targets, 1))
+                        chunk=512, normalizer=max(opd_targets, 1),
+                        engine=getattr(self.a, 'opd_head', 'reference')))
                     if (getattr(self.a,'trace_every',0) and self.state['step']%self.a.trace_every==0
                             and bucket not in self._traced_buckets):
                         self._traced_buckets.add(bucket)
@@ -375,15 +387,15 @@ class PreparedOPDRun(Run):
                             probabilities=facts,teacher_completion_generated=False))
                     sums['conditional_reverse_kl_sum'] += values.sum()
                     bucket_kl[bucket] += values.sum()
-                    loss.backward()
+                    timed('backward',loss.backward)
                     del teacher_hidden
                 del hidden, loss, values
-        self.dist.grads(self.trained)
+        timed('gradient_sync',lambda:self.dist.grads(self.trained))
         norm = torch.nn.utils.clip_grad_norm_(self.trained, self.a.grad_clip, foreach=True)
         if not torch.isfinite(norm):
             raise RuntimeError('nonfinite OPD gradient; optimizer was not stepped')
         self.model.clear_fp8_weight_cache()
-        self.opt.step()
+        timed('optimizer',self.opt.step)
         self.model.clear_fp8_weight_cache()
         self.state.update(step=self.state['step']+1,target_budget=budget.state_dict(),mode_targets=lifetime_modes)
         if recent:recent.update(budget=scheduler.state_dict(),mode_targets=mode_targets)
@@ -395,6 +407,8 @@ class PreparedOPDRun(Run):
             elapsed = float(t)
         totals = self.dist.sum([sums['conditional_reverse_kl_sum'], sums['replay_ce_sum'],sums['native_agent_ce_sum']], self.device)
         bucket_values=self.dist.sum([bucket_kl[b] for b in BUCKETS],self.device)
+        gpu_ms={name:sum(begin.elapsed_time(end) for begin,end in events)
+                for name,events in gpu_events.items()}
         return dict(step=self.state['step'], trained_target_tokens=counted, generated_tokens=generated,
                     seconds=elapsed, trained_target_tokens_per_second=counted/max(elapsed, 1e-9),
                     generated_tokens_per_second=generated/max(elapsed, 1e-9), grad_norm=float(norm),
@@ -407,6 +421,7 @@ class PreparedOPDRun(Run):
                     update_base_memory_bytes=update_base_memory,
                     update_peak_memory_bytes=torch.cuda.max_memory_allocated(self.device) if self.device.type=='cuda' else 0,
                     phase_seconds=phase_times,
+                    gpu_phase_ms=gpu_ms,
                     native_language_targets=copy.deepcopy(self.state['native_language_targets']),
                     source_group_targets=copy.deepcopy(self.state['source_group_targets']),
                     mode_targets=copy.deepcopy(lifetime_modes),

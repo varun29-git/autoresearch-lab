@@ -7,6 +7,7 @@ volume reserve is never reduced to make a checkpoint fit.
 from __future__ import annotations
 
 import copy
+import contextlib
 import os
 from pathlib import Path
 import random
@@ -50,7 +51,7 @@ def link_best_checkpoint(source, destination, *, lock_path):
 
 
 def save_exact(run, *, contract_sha256, lock_path, reserve_bytes, buffer_bytes,
-               other_pending_bytes=0, controller_state=None):
+               other_pending_bytes=0, controller_state=None, pinned_copy=False):
     if min(reserve_bytes, buffer_bytes, other_pending_bytes) < 0:
         raise ValueError('negative storage policy')
     rank_states = run.dist.gather_objects(dict(rank=run.dist.rank, rng=rank_rng(run.device)))
@@ -75,7 +76,13 @@ def save_exact(run, *, contract_sha256, lock_path, reserve_bytes, buffer_bytes,
                 required = reserve_bytes+buffer_bytes+other_pending_bytes+estimated
                 if free < required:
                     raise CheckpointSpaceError(f'{free} bytes free; exact-state save requires {required}')
-                atomic_save(path, payload)
+                if pinned_copy:
+                    from torch.utils.serialization import config as serialization_config
+                    copying=serialization_config.patch({'save.use_pinned_memory_for_d2h': True})
+                else:
+                    copying=contextlib.nullcontext()
+                with copying:
+                    atomic_save(path, payload)
                 for old in sorted(run.out.glob('ckpt-????????.pt'))[:-2]:
                     old.unlink()
                 verdict[0] = dict(ok=True, path=str(path), estimated_bytes=estimated,
@@ -89,10 +96,17 @@ def save_exact(run, *, contract_sha256, lock_path, reserve_bytes, buffer_bytes,
     return verdict[0]
 
 
-def restore_exact(run, path, *, contract_sha256):
+def restore_exact(run, path, *, contract_sha256, performance_transition=None):
     payload = torch.load(path, map_location='cpu', mmap=True, weights_only=False)
+    compatible = payload.get('contract_sha256') == contract_sha256
+    if not compatible and performance_transition is not None:
+        parent = performance_transition['parent_checkpoint']
+        compatible = (str(Path(path).resolve()) == str(Path(parent['path']).resolve())
+            and payload.get('contract_sha256') == parent['contract_sha256']
+            and payload.get('run_state', {}).get('step') == parent['step']
+            and file_sha256(path) == parent['sha256'])
     if (payload.get('schema') != 'prepared_opd_exact_checkpoint_v1'
-            or payload['contract_sha256'] != contract_sha256
+            or not compatible
             or payload['support_sha256'] != run.support.sha256
             or payload['world_size'] != run.dist.world):
         raise ValueError('resume identity differs; declare a reviewed forward-only fork')

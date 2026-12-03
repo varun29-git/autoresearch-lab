@@ -81,6 +81,12 @@ def arguments(argv=None):
     parser.add_argument('--native-agent-coefficient',type=float,default=.2)
     parser.add_argument('--allow-tool-commentary',action='store_true')
     parser.add_argument('--trace-every',type=int,default=0)
+    parser.add_argument('--opd-head',choices=('reference','fused'),default='reference')
+    parser.add_argument('--rollout-engine',choices=('host','graph'),default='host')
+    parser.add_argument('--flash-prefill',action='store_true')
+    parser.add_argument('--pinned-checkpoint-copy',action='store_true')
+    parser.add_argument('--performance-transition')
+    parser.add_argument('--performance-transition-sha256')
     parser.add_argument("--checkpoint-every", type=int, default=20)
     parser.add_argument("--drop", type=float, default=0.03)
     parser.add_argument("--seed", default="prepared-opd-v2")
@@ -104,6 +110,8 @@ def arguments(argv=None):
         parser.error('invalid instruction allocation or wave target bound')
     if bool(args.fork_from)!=bool(args.fork_sha256):parser.error('fork path and hash must be provided together')
     if args.fork_preserve_state and not args.fork_from:parser.error('preserving state requires a declared fork')
+    if bool(args.performance_transition) != bool(args.performance_transition_sha256):
+        parser.error('performance transition requires a pinned receipt')
     if args.portable:
         args.precision = "bf16"
     if args.deadline:
@@ -195,7 +203,8 @@ def main(argv=None):
     optimizer = build_optimizer(model, SimpleNamespace(
         train_rows_from=0, peak_lr=args.lr, weight_decay=args.weight_decay))
     sampler_class = supported_sampler(Sampler, support)
-    sampler = sampler_class(reference, eos_ids=(EOS,), pad_id=PAD)
+    sampler = sampler_class(reference, eos_ids=(EOS,), pad_id=PAD,
+                            graph_loop=args.rollout_engine == 'graph', flash_prefill=args.flash_prefill)
     sandbox = None
     agent_monitor = None
     template = None
@@ -236,7 +245,7 @@ def main(argv=None):
             **({'caps':args.response_caps} if args.response_caps else {}))
     contract = {
         "schema": "prepared_five_bucket_opd_run_v2",
-        "args": {key: value for key, value in vars(args).items() if key not in {"resume", "sandbox_token", "sandbox_monitor_token", "sandbox_ca"}},
+        "args": {key: value for key, value in vars(args).items() if key not in {"resume", "sandbox_token", "sandbox_monitor_token", "sandbox_ca", "performance_transition", "performance_transition_sha256"}},
         "recipe": recipe,
         "sandbox_transport": sandbox.transport_profile,
         "receipt_sha256": file_sha256(args.receipt),
@@ -253,15 +262,25 @@ def main(argv=None):
         "validation_manifest_sha256":file_sha256(args.validation_manifest) if args.validation_manifest else None,
         "pools": {pool: len(rows) for pool, rows in selected.items()},
     }
+    if args.performance_transition:
+        contract['performance_transition_sha256'] = args.performance_transition_sha256
     encoded = json.dumps(contract, sort_keys=True, separators=(",", ":")).encode()
     contract["contract_sha256"] = hashlib.sha256(encoded).hexdigest()
     contract_path = output/'contract.json'
-    if contract_path.exists() and json.loads(contract_path.read_text()) != contract:
+    transition = None
+    if args.performance_transition:
+        if not checkpoints or not contract_path.exists():
+            raise ValueError('performance transitions require an existing exact checkpoint lineage')
+        from spark_cpt.opd_performance_transition import admit_transition
+        transition=admit_transition(contract_path,contract,args.performance_transition,
+            args.performance_transition_sha256,primary=primary,dist=dist)
+    elif contract_path.exists() and json.loads(contract_path.read_text()) != contract:
         raise ValueError('existing run contract differs; use a forward-only fork directory')
     if primary and not contract_path.exists():
         contract_path.write_text(json.dumps(contract, indent=2, default=str))
     if checkpoints:
-        restore_exact(run, checkpoints[-1], contract_sha256=contract["contract_sha256"])
+        restore_exact(run, checkpoints[-1], contract_sha256=contract["contract_sha256"],
+                      performance_transition=transition)
     elif args.fork_from:
         if args.fork_preserve_state:
             previous=json.loads((Path(args.fork_from).parent/'contract.json').read_text())
@@ -297,11 +316,12 @@ def main(argv=None):
         # A final boundary may already have been saved by periodic cadence.
         if (output/f'ckpt-{run.state["step"]:08d}.pt').exists():
             return
+        begin=time.monotonic()
         verdict = save_exact(run, contract_sha256=contract["contract_sha256"],
                              lock_path=output.parent / ".checkpoint.lock",
                              reserve_bytes=args.reserve_gib * 2**30,
-                             buffer_bytes=4 * 2**30)
-        log({"event": "checkpoint", **verdict})
+                             buffer_bytes=4 * 2**30,pinned_copy=args.pinned_checkpoint_copy)
+        log({"event": "checkpoint", 'seconds':time.monotonic()-begin, **verdict})
 
     def evaluate():
         if validation_manifest:
