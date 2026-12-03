@@ -365,8 +365,8 @@ class PreparedOPDRun(Run):
                         for fact in facts:
                             row,at=fact['row'],fact['position']
                             segment=batch[row]['segments'][at]
-                            start=int(np.flatnonzero(batch[row]['segments']==segment)[0])
-                            fact['context_tail']=self.tok.decode(batch[row]['inputs'][max(start,at-128):at+1].tolist(),skip_special_tokens=False)
+                            segment_start=int(np.flatnonzero(batch[row]['segments']==segment)[0])
+                            fact['context_tail']=self.tok.decode(batch[row]['inputs'][max(segment_start,at-128):at+1].tolist(),skip_special_tokens=False)
                             fact['sampled_next_id']=int(batch[row]['targets'][at])
                             for key in ('student_top','teacher_top'):
                                 for item in fact[key]:item['token']=self.tok.decode([item['id']],skip_special_tokens=False)

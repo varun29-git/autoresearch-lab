@@ -5,6 +5,7 @@ import contextlib
 import json
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 
@@ -86,12 +87,12 @@ class PreparedUpdate(unittest.TestCase):
             root = Path(tmp)
             args = SimpleNamespace(output=tmp, seed='probe', microbatch=2, pack_length=16,
                 samples=1, prompts_per_rank=1, rollout_rows=1, temperature=1.,
-                prefill_tokens=16, grad_clip=1., warmup_steps=1)
+                prefill_tokens=16, grad_clip=1., warmup_steps=1, trace_every=1)
             student, teacher = Toy(4), Toy(5)
             optimizer = torch.optim.AdamW(student.parameters(), lr=.01)
             for group in optimizer.param_groups:
                 group['base_lr'] = .01
-            tokenizer = SimpleNamespace(token_to_id=lambda s: 3)
+            tokenizer = SimpleNamespace(token_to_id=lambda s: 3,decode=lambda ids,**kwargs:repr(ids))
             run = Probe(args, student, Sampler(support), tokenizer, optimizer, Dist(),
                 torch.device('cpu'), teacher=teacher, support=support,
                 update_targets=100000, max_waves=5, autocast=contextlib.nullcontext)
@@ -110,7 +111,9 @@ class PreparedUpdate(unittest.TestCase):
             data.write_text('\n'.join(json.dumps(r) for r in rows))
             run.load_prepared([data])
             before = student.tok_embeddings.weight.detach().clone()
+            started=time.monotonic()
             result = run.step_prepared()
+            self.assertLessEqual(result['seconds'],time.monotonic()-started+1.)
             self.assertEqual(result['trained_target_tokens'], 10)
             self.assertEqual(result['opd_targets'], 8)
             self.assertEqual(result['replay_targets'], 2)
