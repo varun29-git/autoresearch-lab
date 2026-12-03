@@ -58,12 +58,14 @@ def _exact_chunk(student_hidden, student_weight, teacher_hidden, teacher_weight)
 
 
 def exact_reverse_kl(student_hidden, student_weight, teacher_hidden, teacher_weight, mask,
-                     support, *, chunk=512, normalizer=None):
+                     support, *, chunk=512, normalizer=None, engine='reference'):
     """Return normalized loss and detached token KL, never all-position logits.
 
     The caller provides the global target count across accumulated microbatches
     and ranks when using ``normalizer``. Teacher operands receive no gradient.
     """
+    if engine not in ('reference', 'fused'):
+        raise ValueError('unknown exact KL engine')
     ids = support.generation_ids
     if chunk < 1 or ids[-1] >= min(len(student_weight), len(teacher_weight)):
         raise ValueError('invalid chunk or out-of-vocabulary support')
@@ -79,25 +81,23 @@ def exact_reverse_kl(student_hidden, student_weight, teacher_hidden, teacher_wei
     sw = student_weight.index_select(0, index).to(hs.dtype)
     with torch.no_grad():
         tw = teacher_weight.detach().index_select(0, index.to(teacher_weight.device)).to(ht.dtype)
-    parts = [checkpoint(_exact_chunk, hs[lo:lo+chunk], sw, ht[lo:lo+chunk], tw,
-                        use_reentrant=False) for lo in range(0, count, chunk)]
-    values = torch.cat(parts) if parts else hs.sum(-1).float()
+    if engine == 'fused' and count:
+        from spark_cpt.opd_fused_head import fused_reverse_kl
+        loss, values = fused_reverse_kl(hs, sw, ht, tw, chunk=chunk, denominator=denominator)
+    else:
+        parts = [checkpoint(_exact_chunk, hs[lo:lo+chunk], sw, ht[lo:lo+chunk], tw,
+                            use_reentrant=False) for lo in range(0, count, chunk)]
+        values = torch.cat(parts) if parts else hs.sum(-1).float()
+        loss = values.sum() / denominator
     per_token = torch.zeros(mask.shape, dtype=torch.float32, device=student_hidden.device)
     per_token[eligible] = values.detach()
-    return values.sum() / denominator, per_token
+    return loss, per_token
 
 
 def supported_sampler(base_class, support):
-    """Keep the existing fast decoder; restrict sampling outside decode graphs.
-
-    The optional graph-loop sampler bypasses ``_sample`` and is disabled here.
-    Decoder-only graph capture remains available. No global monkey patch.
-    """
+    """Restrict both host and in-graph sampling to the declared shared support."""
     class SupportedSampler(base_class):
         def __init__(self, *args, **kwargs):
-            if kwargs.get('graph_loop'):
-                raise ValueError('graph-loop sampling does not enforce shared support')
-            kwargs['graph_loop'] = False
             super().__init__(*args, **kwargs)
             vocab = self.model.config.vocab_size
             if support.generation_ids[-1] >= vocab or not set(self.eos.tolist()) <= set(support.generation_ids):
@@ -106,6 +106,7 @@ def supported_sampler(base_class, support):
                 device=next(self.model.parameters()).device, dtype=torch.long)
             self.opd_support_sha256 = support.sha256
             self._support_enabled = True
+            self.adaptive_poll = True
 
         def _sample(self, logits, temperature, generator):
             if not self._support_enabled:
@@ -113,6 +114,15 @@ def supported_sampler(base_class, support):
             restricted = logits.index_select(-1, self._support_index)
             token, logp = base_class._sample(restricted, temperature, generator)
             return self._support_index[token], logp
+
+        def _sample_step(self, rows, temperature):
+            from spark_cpt import decode_kernels
+            s = self._static
+            decode_kernels.sample(s['logits'][:rows], s['tokens'][:rows, 0],
+                s['running'], s['live'], s['produced'], s['finished'], s['cap'],
+                s['out_tokens'], s['out_logp'], s['step'], s['seed'], s['eos'],
+                temperature=temperature, pad=self.pad,
+                support=self._support_index if self._support_enabled else None, invalid=s['invalid'])
 
         def generate(self, prompts, caps, **kwargs):
             if self._support_enabled:
@@ -145,9 +155,16 @@ def supported_sampler(base_class, support):
             if not self._support_enabled:
                 raise RuntimeError('nested full-vocabulary sampling context')
             self._support_enabled = False
+            previous_loop = self.graph_loop
+            previous_prefill = self.flash_prefill
+            # Preserve the fixed monitor's host sampler and its seeded draws.
+            self.graph_loop = False
+            self.flash_prefill = False
             try:
                 yield self
             finally:
                 self._support_enabled = True
+                self.graph_loop = previous_loop
+                self.flash_prefill = previous_prefill
 
     return SupportedSampler
