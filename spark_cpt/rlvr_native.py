@@ -52,13 +52,17 @@ def main():
         if not result['ids']:continue
         prompt=prompts[i//4]
         records.append(dict(ids=prompt+result['ids'],loss_spans=[[len(prompt),len(prompt)+len(result['ids'])]],
-                            logp=result['logp'],advantage=1. if i%2 else -1.))
+                            logp=result['logp'],advantage=1.))
     # Deliberately give the second rank zero policy targets: production batches
     # can be asymmetric after censoring and zero-variance filtering.
     rows=pack(records,32768) if local==0 else []
-    before=model.tok_embeddings.weight.detach().reshape(-1)[:65536].clone()
+    # This is a disposable gradient-flow probe, not a reward/learning test.
+    # Opposite advantages can exactly cancel when a strong policy returns the
+    # same short answer in every sample; sampled-token rows must still change.
+    probe_ids=torch.tensor(sorted({token for row in records for token in row['ids']}),device=device)
+    before=model.tok_embeddings.weight.detach().index_select(0,probe_ids).clone()
     update=run.apply_update(rows)
-    changed=bool((model.tok_embeddings.weight.detach().reshape(-1)[:65536]!=before).any())
+    changed=bool((model.tok_embeddings.weight.detach().index_select(0,probe_ids)!=before).any())
     # Check full-rank synchronization with a deterministic projection, without
     # materializing the whole model on the CPU or writing a large checkpoint.
     vector=torch.cat([parameter.detach().reshape(-1)[::max(1,parameter.numel()//32)].double()
@@ -89,7 +93,7 @@ def main():
         behavior_reference_logprob_maximum_absolute_gap=float(max(gaps)),hidden_policy_gradient=True,
         peak_reserved_gib=torch.cuda.max_memory_reserved(device)/2**30,
         reserved_cache_rows=64,reserved_cache_context=32768,english_and_indic_prefixes=True,
-        measured_task_learning=False,measured_long_context_throughput=False)
+        synthetic_gradient_probe=True,measured_task_learning=False,measured_long_context_throughput=False)
     if local==0:write(Path(args.config).parent/'native-qualification.json',evidence);print(json.dumps(evidence),flush=True)
     dist.dist.destroy_process_group()
 
