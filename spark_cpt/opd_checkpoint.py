@@ -80,10 +80,16 @@ def exact_payload(run, rank_states, contract_sha256, controller_state=None):
 
 
 def publish_exact_payload(out, payload, *, lock_path, reserve_bytes, buffer_bytes,
-                          other_pending_bytes=0, pinned_copy=False):
-    """One writer, the original atomic format, and unchanged rolling-two policy."""
+                          other_pending_bytes=0, pinned_copy=False, retained_resume_points=2):
+    """One writer and atomic durable publication; two resume points by default.
+
+    A separate reviewed phase may explicitly retain one rolling resume while
+    pinning its best checkpoint and preserving the parent phase's best inode.
+    """
     if min(reserve_bytes,buffer_bytes,other_pending_bytes)<0:
         raise ValueError('negative storage policy')
+    if retained_resume_points not in (1,2):
+        raise ValueError('one or two rolling resume points required')
     out=Path(out);out.mkdir(parents=True,exist_ok=True)
     path=out/f'ckpt-{payload["run_state"]["step"]:08d}.pt'
     with checkpoint_lock(lock_path):
@@ -102,9 +108,9 @@ def publish_exact_payload(out, payload, *, lock_path, reserve_bytes, buffer_byte
             copying=serialization_config.patch({'save.use_pinned_memory_for_d2h':True})
         else:copying=contextlib.nullcontext()
         with copying:atomic_save(path,payload)
-        for old in sorted(out.glob('ckpt-????????.pt'))[:-2]:old.unlink()
+        for old in sorted(out.glob('ckpt-????????.pt'))[:-retained_resume_points]:old.unlink()
     return dict(ok=True,path=str(path),estimated_bytes=estimated,
-        optimizer_precision='unmodified',retained_resume_points=2)
+        optimizer_precision='unmodified',retained_resume_points=retained_resume_points)
 
 
 def restore_exact(run, path, *, contract_sha256, performance_transition=None):

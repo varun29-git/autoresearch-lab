@@ -58,9 +58,10 @@ def score_response(row, text, result, cap, code_client):
 
 @torch.no_grad()
 def evaluate(run, selected, *, manifest, protocol_sha256, code_client, agent_client,
-             heartbeat=lambda row: None, temperature=.6):
+             heartbeat=lambda row: None, temperature=.6, score_fn=None):
     from agent_rl.remote_episodes import episodes
     from spark_cpt.rollout import rollout_attention
+    score_fn=score_fn or score_response
     trace_dir = Path(run.out)/'validation'/f'step-{run.state["step"]:08d}'
     trace_dir.mkdir(parents=True, exist_ok=True)
     # A restarted, unsaved validation attempt gets its own file, never overwrites
@@ -97,7 +98,7 @@ def evaluate(run, selected, *, manifest, protocol_sha256, code_client, agent_cli
             work.sort(key=lambda w:(w[0],w[1],w[3]['id']))
             def grade(args):
                 row,text,result,cap = args
-                return score_response(row,text,result,cap,code_client)
+                return score_fn(row,text,result,cap,code_client)
             chunk_rows = max(1,int(getattr(run.a,'rollout_rows',128)))
             for lo in range(0,len(work),chunk_rows):
                 chunk = work[lo:lo+chunk_rows]
@@ -159,6 +160,9 @@ def evaluate(run, selected, *, manifest, protocol_sha256, code_client, agent_cli
                     allow_commentary=manifest.get('agent_protocol',{}).get('allow_commentary',False),
                     heartbeat=lambda turn,tokens:heartbeat(dict(event='monitor_agent_progress',
                         turn=turn,generated_tokens=tokens)))
+                if any(result.get('stop_reason')=='deadline' for result in results):
+                    agent_error='validation deadline elapsed; incomplete episodes are not model failures'
+                    results=[]
             except SandboxUnavailable as error:
                 # All ranks rendezvous before marking this monitor invalid.
                 # An unavailable environment is never a negative model label.
