@@ -14,6 +14,7 @@ from pathlib import Path
 import torch
 
 from agent_rl.packing import pack
+from agent_rl.response_limits import completion_cap
 from spark_cpt.opd_runtime import training_batches
 from spark_cpt.rl_loss import token_logprobs
 from spark_cpt.choice_scoring import choice_answer
@@ -61,7 +62,7 @@ def select_rows(path, per_pool):
     return selected
 
 
-def instruction_rows(paths, template):
+def instruction_rows(paths, template, caps=None):
     """Re-render existing decontaminated IF holdouts with this tokenizer."""
     groups = defaultdict(list)
     for path in paths:
@@ -70,6 +71,7 @@ def instruction_rows(paths, template):
             if row['check'] not in ('ifeval', 'ifeval_g'):
                 raise ValueError('unqualified instruction checker')
             row = dict(row, family='if/'+row['id'], rlvr_gold_qualified=True,
+                       cap=caps[row['mode']] if caps else row['cap'],
                        prompt_ids=template.prompt([dict(role='user', content=row['user'])], [], mode=row['mode']))
             groups[row['lang'], row['mode']].append(row)
     selected, seen = [], set()
@@ -102,8 +104,11 @@ def evaluate(run, selected, *, agent_client=None, heartbeat=lambda row: None):
                     if not rows:
                         continue
                     prompts = [r['prompt_ids'] for r in rows]
+                    caps = [completion_cap(mode,len(p),run.a.pack_length,
+                                getattr(run.a,'response_caps',None),r['cap'])
+                            for r,p in zip(rows,prompts)]
                     with rollout_attention():
-                        generated = run.sampler.generate(prompts, [r['cap'] for r in rows],
+                        generated = run.sampler.generate(prompts, caps,
                             group=1, temperature=0., seed=0, prefill_tokens=run.a.prefill_tokens)
                     texts = [run.tok.decode(r['ids'][:-1] if r['finished'] else r['ids'], skip_special_tokens=False) for r in generated]
                     if pool == 'science':
@@ -152,7 +157,11 @@ def evaluate(run, selected, *, agent_client=None, heartbeat=lambda row: None):
                 tasks = [dict(r['episode_task'], mode=r['mode']) for i,r in enumerate(selected['agent_episodes'])
                          if i % run.dist.world == run.dist.rank]
                 local = episodes(tasks, run.sampler, run.template, agent_client,
-                    policy_version=f'monitor-{run.state["step"]}', temperature=0., context=run.a.pack_length)
+                    policy_version=f'monitor-{run.state["step"]}', temperature=0., context=run.a.pack_length,
+                    response_caps=getattr(run.a,'response_caps',None),
+                    deadline=getattr(run,'stop_at',None) or getattr(run.a,'deadline',None),
+                    heartbeat=lambda turn,tokens:heartbeat(dict(event='monitor_agent_progress',
+                        turn=turn,generated_tokens=tokens)))
                 results = [r for rank in run.dist.gather_objects(local) for r in rank]
                 # The environment owns success. Generated claims never override it.
                 report['agentic_customer_service'] = dict(n=len(results),

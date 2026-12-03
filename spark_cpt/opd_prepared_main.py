@@ -14,6 +14,7 @@ import torch
 
 from agent_rl.protocol import Template
 from agent_rl.sandbox_client import SandboxClient
+from agent_rl.response_limits import response_caps, reset_monitor_for_caps
 from spark_cpt.opd_checkpoint import restore_exact, restore_forward_fork, save_exact, link_best_checkpoint
 from spark_cpt.opd_objective import SharedSupport
 from spark_cpt.opd_prepared import PreparedOPDRun
@@ -56,6 +57,8 @@ def arguments(argv=None):
     parser.add_argument("--max-waves", type=int, default=8)
     parser.add_argument("--microbatch", type=int, default=2)
     parser.add_argument("--pack-length", type=int, default=16384)
+    parser.add_argument("--response-cap-off", type=int)
+    parser.add_argument("--response-cap-thinking", type=int)
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--lr", type=float, default=1e-6)
     parser.add_argument("--warmup-steps", type=int, default=10)
@@ -74,6 +77,10 @@ def arguments(argv=None):
     parser.add_argument("--activation-checkpointing", action="store_true")
     parser.add_argument("--reserve-gib", type=int, default=440)
     args = parser.parse_args(argv)
+    try:
+        args.response_caps=response_caps(args.response_cap_off,args.response_cap_thinking)
+    except ValueError as error:
+        parser.error(str(error))
     if bool(args.fork_from)!=bool(args.fork_sha256):parser.error('fork path and hash must be provided together')
     if args.fork_preserve_state and not args.fork_from:parser.error('preserving state requires a declared fork')
     if args.portable:
@@ -186,7 +193,12 @@ def main(argv=None):
                          max_waves=args.max_waves, autocast=None if device.type == "cuda" else contextlib.nullcontext)
     run.load_prepared([args.train])
     selected = select_rows(args.monitor_file, args.eval_per_pool)
-    selected['instructions'] = instruction_rows(args.instruction_monitor, template)
+    if args.response_caps:
+        for rows in selected.values():
+            for row in rows:
+                if row['objective']=='opd':row['cap']=args.response_caps[row['mode']]
+    selected['instructions'] = instruction_rows(args.instruction_monitor, template,
+        **({'caps':args.response_caps} if args.response_caps else {}))
     contract = {
         "schema": "prepared_five_bucket_opd_run_v2",
         "args": {key: value for key, value in vars(args).items() if key not in {"resume", "sandbox_token", "sandbox_monitor_token", "sandbox_ca"}},
@@ -220,7 +232,8 @@ def main(argv=None):
             if previous['receipt_sha256']!=contract['receipt_sha256'] or previous['instruction_monitor_sha256']!=contract['instruction_monitor_sha256']:
                 raise ValueError('preserving draw/monitor state requires identical admitted data')
         restore_forward_fork(run,args.fork_from,expected_sha256=args.fork_sha256,preserve_state=args.fork_preserve_state)
-        if args.fork_preserve_state:
+        if args.fork_preserve_state and not reset_monitor_for_caps(run.state,
+                previous['args'].get('response_caps'),args.response_caps):
             if primary:
                 link_best_checkpoint(Path(args.fork_from).parent/'best-training-state.pt',
                     output/'best-training-state.pt',lock_path=output.parent/'.checkpoint.lock')
@@ -294,15 +307,16 @@ def main(argv=None):
         return verdict
 
     started = time.time() - run.state.get("seconds", 0.0)
+    run.stop_at = min(started+args.hours*3600, args.deadline or float('inf'))
     log({"event": "start", "step": run.state["step"], "world": dist.world,
-         "pools": contract["pools"], "contract_sha256": contract["contract_sha256"]})
+         "pools": contract["pools"], "contract_sha256": contract["contract_sha256"],
+         "response_caps":args.response_caps})
     if run.state["baseline"] is None:
         evaluate()
         checkpoint()
     elif args.fork_preserve_state and not checkpoints:
         checkpoint()
     run.event = log
-    run.stop_at = min(started+args.hours*3600, args.deadline or float('inf'))
     while run.state["step"] < args.max_steps:
         try:
             result = run.step_prepared()

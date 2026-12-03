@@ -15,7 +15,7 @@ import math
 import torch
 from torch.utils.checkpoint import checkpoint
 from spark_cpt._vendor.trl_gkd import generalized_jsd_loss
-from spark_cpt.opd_rollout_batch import rollout_groups
+from spark_cpt.opd_rollout_batch import rollout_groups, bounded_prefill_tokens
 
 
 @dataclass(frozen=True)
@@ -121,10 +121,16 @@ def supported_sampler(base_class, support):
             group = kwargs.get('group', 1)
             chunks = rollout_groups(prompts, caps, group=group)
             if len(chunks) <= 1:
+                if prompts and 'prefill_tokens' in kwargs:
+                    kwargs['prefill_tokens'] = bounded_prefill_tokens(
+                        max(map(len,prompts)),kwargs['prefill_tokens'])
                 return super().generate(prompts, caps, **kwargs)
             results = [None] * (len(prompts)*group)
             for at, indices in enumerate(chunks):
                 options = dict(kwargs)
+                if 'prefill_tokens' in options:
+                    options['prefill_tokens'] = bounded_prefill_tokens(
+                        max(len(prompts[i]) for i in indices),options['prefill_tokens'])
                 options['seed'] = (int(options.get('seed', 0)) + at*1000003) % (2**63-1)
                 generated = super().generate([prompts[i] for i in indices],
                     [caps[i] for i in indices], **options)

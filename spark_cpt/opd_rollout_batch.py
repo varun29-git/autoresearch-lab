@@ -20,6 +20,10 @@ def rollout_groups(prompts, caps, *, group=1, row_limit=128, slot_limit=2097152)
         raise ValueError('invalid bounded rollout batch')
     if not prompts:
         return []
+    # A single long request already reserves at least 64 physical cache rows.
+    # Fill that unavoidable reservation rather than issuing 64 singleton calls.
+    slot_limit = max(slot_limit, max(cache_slots(prompts,caps,[i],group)
+                                    for i in range(len(prompts))))
     indices = list(range(len(prompts)))
     if len(indices)*group <= row_limit and cache_slots(prompts,caps,indices,group) <= slot_limit:
         return [indices]
@@ -35,3 +39,10 @@ def rollout_groups(prompts, caps, *, group=1, row_limit=128, slot_limit=2097152)
     if current:
         chunks.append(current)
     return chunks
+
+
+def bounded_prefill_tokens(longest, requested):
+    """Keep the usual 64K-by-8K prefill mask area for longer prefixes."""
+    if longest < 1 or requested < 1:
+        raise ValueError('positive prefill lengths required')
+    return max(longest, min(requested, 65536*8192//longest))

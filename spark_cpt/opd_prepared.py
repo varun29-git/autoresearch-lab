@@ -17,6 +17,7 @@ import numpy as np
 import torch
 
 from agent_rl.packing import pack
+from agent_rl.response_limits import completion_cap
 from spark_cpt.opd_budget import BUCKETS, TargetBudget
 from spark_cpt.opd_objective import exact_reverse_kl
 from spark_cpt.opd_runtime import training_batches
@@ -173,7 +174,12 @@ class PreparedOPDRun(Run):
             result = episodes(tasks, self.sampler, self.template, self.sandbox_client,
                 policy_version=f'opd-update-{self.state["step"]}', seed=seed,
                 temperature=self.a.temperature, context=self.a.pack_length,
-                deadline=getattr(self.a, 'deadline', None))
+                deadline=min(getattr(self.a,'deadline',None) or float('inf'),
+                             getattr(self,'stop_at',float('inf'))),
+                response_caps=getattr(self.a,'response_caps',None),
+                heartbeat=(lambda turn,tokens:self.event(dict(event='agent_progress',
+                    step=self.state['step'],wave=wave,turn=turn,generated_tokens=tokens)))
+                    if hasattr(self,'event') else None)
             records = [d for episode in result for d in episode['decisions']]
             # Every exact decision prefix includes only observations actually
             # seen before that decision. These observations are never targets.
@@ -181,7 +187,8 @@ class PreparedOPDRun(Run):
                 self.support.check_prefix(record['ids'])
             return records, sum(r['tokens'] for r in result), len(result)
         prompts = [self._prompt(r) for r in items]
-        caps = [min(r['cap'], self.a.pack_length+1-len(p)) for r, p in zip(items, prompts)]
+        caps = [completion_cap(mode,len(p),self.a.pack_length,
+                    getattr(self.a,'response_caps',None),r['cap']) for r,p in zip(items,prompts)]
         if min(caps) < 1:
             raise ValueError('no generation room')
         with rollout_attention():

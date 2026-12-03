@@ -12,11 +12,12 @@ import json
 import time
 
 from agent_rl.protocol import assistant_call, strict_calls
+from agent_rl.response_limits import completion_cap
 
 
 def episodes(tasks, sampler, template, client, *, policy_version, seed=0,
              temperature=.8, context=8192, action_cap=256, horizon=12,
-             deadline=None, heartbeat=None):
+             deadline=None, heartbeat=None, response_caps=None):
     from spark_cpt.rollout import rollout_attention
 
     capabilities = client.capabilities()
@@ -71,8 +72,8 @@ def episodes(tasks, sampler, template, client, *, policy_version, seed=0,
                 if state['done'] or state['truncated']:
                     continue
                 prompt = template.prompt(state['messages'], state['tools'], mode=state['mode'])
-                cap = min(action_cap if state['mode'] == 'off' else {'low': 512, 'high': 1024}[state['mode']],
-                          context + 1 - len(prompt))
+                fallback = action_cap if state['mode'] == 'off' else {'low':512,'high':1024}[state['mode']]
+                cap = completion_cap(state['mode'],len(prompt),context,response_caps,fallback)
                 if cap < 8:
                     state['truncated'] = True
                     continue

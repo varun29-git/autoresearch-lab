@@ -2,11 +2,24 @@ import unittest
 from types import SimpleNamespace
 import torch
 
-from spark_cpt.opd_rollout_batch import rollout_groups, cache_slots
+from spark_cpt.opd_rollout_batch import rollout_groups, cache_slots, bounded_prefill_tokens
 from spark_cpt.opd_objective import SharedSupport, supported_sampler
 
 
 class RolloutBounds(unittest.TestCase):
+    def test_long_history_fills_unavoidable_cache_reservation(self):
+        prompts=[[0]*20000 for _ in range(128)]
+        caps=[12769]*128
+        chunks=rollout_groups(prompts,caps)
+        self.assertEqual([len(c) for c in chunks],[64,64])
+        self.assertEqual(sorted(i for c in chunks for i in c),list(range(128)))
+        self.assertTrue(all(cache_slots(prompts,caps,c)<=64*36864 for c in chunks))
+
+    def test_long_prefill_bounds_mask_area_without_shortening_prefix(self):
+        self.assertEqual(bounded_prefill_tokens(8192,65536),65536)
+        self.assertEqual(bounded_prefill_tokens(16384,65536),32768)
+        self.assertEqual(bounded_prefill_tokens(30000,65536),30000)
+
     def test_long_requests_split_without_dropping_or_shortening(self):
         prompts = [[0]*1024 for _ in range(128)]
         caps = [24576]*128
