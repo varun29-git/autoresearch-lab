@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/facebookresearch/ParetoQ",
+  "revision": "4cdfa0f1ae6936565d4043639530baaac7dc316a",
+  "path": "models/utils_quant.py",
+  "sha256": "70b7d7e6f91983df30b1c4a7a9ae70d35e208194792f1c6c430ef373466928f6",
+  "modified": false
+}
