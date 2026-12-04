@@ -1,0 +1,221 @@
+# Spark INT2 distillation implementation
+
+This opt-in path targets the existing **28-layer, 2048-width, 65,536-token Spark**.
+It does not change the separate 24-layer Terminus production model or optimizer.
+No cloud provisioning or paid launch is performed by these tools. Run from the
+repository root; keep configurations, receipts, data and outputs outside Git.
+
+## Research decision
+
+| Primary implementation/evidence | Decision |
+| --- | --- |
+| [Meta ParetoQ](https://github.com/facebookresearch/ParetoQ), [paper](https://arxiv.org/html/2502.02631v2) | Use its released four-level SEQ quantizer and weight/range backward functions. The paper finds substantially different adaptation behavior at two bits and below; a short conversion run is not evidence of full recovery. |
+| [NVIDIA QAD](https://arxiv.org/abs/2601.20088) | Use the selected dense checkpoint as a frozen teacher with full-vocabulary KL. Its reported recovery concerns NVFP4; it does not establish equivalent recovery for our INT2 Spark. |
+| [PyTorch TorchAO/PARQ](https://pytorch.org/blog/quantization-aware-training-in-torchao-ii/) | Established alternatives, but the documented accelerated paths and prototype results do not establish an end-to-end INT2 Spark path on MI300X. Do not assume CUDA kernels work on ROCm. |
+| [QUASAR released code](https://github.com/vincentcounathe/quasar-qat) | Promising saliency-aware reconstruction challenger. Its reported INT2 results warrant comparison, but its quantizer, native packing and training cost must be qualified before replacing this admitted recipe. It is not included in this implementation. |
+| [Low-bit on-policy distillation](https://arxiv.org/abs/2609.26708) | Supports a separate reasoning recovery stage: fixed-prefix QAD can leave long generation failures. Our optional implementation applies teacher KL on quantized-student prefixes; it does not reproduce the paper's combined verifier-reward algorithm or claim its benchmark gains. |
+
+The upstream ParetoQ source is vendored **unchanged**, including its BSD license,
+at `4cdfa0f1ae6936565d4043639530baaac7dc316a`. Its checksum is checked at adapter
+installation. KL uses the repository's already-vendored Hugging Face TRL loss
+with `beta=0`. Distributed reduction is PyTorch DDP, and exact checkpoints reuse
+the existing OPD publisher. GGUF serialization/dequantization use upstream
+llama.cpp, rather than a new container format or inference kernel.
+
+## What the trained model represents
+
+* Decoder QKV, output, fused gate/up and down projections have four codes.
+  Each contiguous 256-weight input block has one learned range.
+* The forward reconstruction uses the actual FP16 scale/minimum values written
+  to standard `Q2_K`. All sixteen Q2_K subscale/minimum bytes are `0x11`.
+  The quantizer's backward remains upstream SEQ through a forward-only adapter.
+* **84 bytes per 256 weights = 2.625 effective decoder bits per weight**.
+  Two-bit codes do not imply two effective bits for the whole model.
+* Tied embeddings/output head, attention gates and normalization remain high
+  precision. Their memory, GGUF metadata and KV cache must be counted separately.
+* This constrained Q2_K grid is not a general learned 16-weight-subgroup Q2_K
+  quantizer. The deployment compatibility tradeoff is explicit.
+* Initial clipping picks the lowest block reconstruction MSE among five fixed
+  fractions of absolute maximum, evaluated on the native FP16 grid. This cannot
+  worsen that weight-MSE baseline; it does not prove better task accuracy.
+
+Training keeps FP32 shadows and AdamW state and runs BF16 matrix operations.
+There is **no packed-INT2 training-speed claim**. Dense FP8 forwards that would
+bypass quantization are refused. Whole-vocabulary loss is computed in token
+chunks with checkpointed recomputation, avoiding a full batch/context/vocabulary
+logit allocation. `activation_checkpointing` is optional, not forced on 192-GB GPUs.
+
+## External configuration and data preparation
+
+Create a JSON draft outside the repository. Required fields:
+
+| Field | Meaning |
+| --- | --- |
+| `init` | Local HF directory containing the selected dense checkpoint, configuration and tokenizer. Student and frozen teacher start from this same checkpoint. |
+| `tokenizer`, `tokenizer_sha256` | Exact admitted tokenizer JSON and SHA-256. |
+| `train`, `validation` | Separate objects, each with packed `receipts` and shard `root` paths. |
+| `output` | New external run directory. |
+| `deadline` | Absolute ISO time with explicit timezone, e.g. an approved IST deadline. |
+| `source_to_bucket` | Explicit mapping of every source name to one of the five categories below. |
+
+Categories are `math`, `code`, `science`, `agents_and_instructions`, and
+`indic_retention`. Each must contain **20% of scored assistant targets, within
+two percentage points**. This is a catalog admission condition, not a guarantee
+that every individual update has that mix. Every category needs all three modes,
+and the catalog must include English. Indic retention requires hi, bn, ta,
+te, kn, mr and gu, each in off/low/high modes. English is not native retention.
+
+The CPU audit verifies payloads, tokenizer identity, assistant masks, exact
+duplicate views, train/validation ID-or-family overlap, mode/language coverage,
+and a nonempty upstream benchmark-exclusion identity. It cannot reconstruct
+semantic decontamination or missing original family provenance from metadata.
+An exclusion-list hash alone is not proof that every benchmark leak was removed.
+These tools admit existing packs; they do not download or manufacture data.
+
+```sh
+python -m spark_cpt.qad_data \
+  --config /data/qad/draft.json \
+  --output /data/qad/preparation
+```
+
+This writes immutable `data-admission.json`, `config.json` and `preparation.json`.
+Training refuses a changed admitted catalog or source classification.
+
+Defaults are conservative starting settings, not tuned claims: LR `1e-5`,
+AdamW `(0.9, 0.95)`, zero weight decay, gradient clipping `1`, microbatch `1`,
+global input slots `65536`, head chunk `128`, warmup `1M` scored targets,
+budget `500M` scored targets with final `100M` cosine decay to 0.1 of peak.
+Set the budget from available unique targets and measured time; **500M is not
+a demonstrated overnight capacity or a promised sufficient recovery budget**.
+The reader stops at one complete catalog pass and does not silently repeat it.
+
+## Two-rank admission and continuation
+
+Use an environment with PyTorch 2.8+ and its matching ROCm stack, NumPy,
+safetensors, tokenizers, and the dependencies already required by Spark.
+The default training attention uses the existing AITER implementation.
+`portable=true` uses the existing portable attention route; qualify whichever
+route will actually run. Keep CPU library upgrades out of a live trainer.
+
+```sh
+torchrun --standalone --nproc-per-node=2 -m spark_cpt.qad_train \
+  --config /data/qad/preparation/config.json --qualify-only
+
+torchrun --standalone --nproc-per-node=2 -m spark_cpt.qad_train \
+  --config /data/qad/preparation/config.json --resume
+```
+
+Admission performs **two real updates in the final run directory**. It verifies
+finite loss/gradients, synchronized parameters, trained Q2_K reconstruction,
+quantized-weight English/Hindi decode plumbing, frozen teacher gradients, and
+reloads the real model/ranges/optimizer/cursor/RNG checkpoint. The continuation
+resumes those updates; it does not throw them away. Admission is a functional
+gate, not a benchmark or throughput claim. A failed admission never produces
+an affirmative proof for the main campaign.
+
+The contract binds source, dense files, tokenizer, data, hyperparameters,
+world size and runtime identity. A single controller owns the output lock.
+Training reduces the actual assistant-token denominator across both ranks;
+unequal rank masks receive the correct global normalization.
+
+Checkpoints are synchronous and durable, with two rolling resume points and
+an explicitly named best-KL hard link. The existing **440-GiB reserve plus
+4-GiB buffer** remains the default; transient space waits are bounded and
+respect the deadline. The writer never deletes a previous checkpoint before
+a new durable save. It does not remove unrelated files or lower the reserve.
+Writes still require space for a new full model/optimizer state.
+
+Create `output/STOP` or send SIGTERM for a boundary stop. The controller drains
+before the absolute deadline. Logs include measured scored targets/second,
+remaining-budget ETA, cumulative domain/mode/language targets, memory, gradient
+norm and held-out teacher KL. Rates include in-process evaluation/checkpoint
+time already elapsed; startup, later exports and benchmarks need their own time.
+
+## Optional quantized on-policy reasoning recovery
+
+Decide this in the draft before admission; changing it later changes the run
+contract. `on_policy_every=0` is the default. A candidate setting is every fifth
+update after update 20, using:
+
+* `on_policy_every=5`, `on_policy_start_update=20`, `microbatch=1`;
+* `on_policy_context=32768`;
+* `on_policy_caps={"off":8192,"low":16384,"high":16384}`.
+
+On selected updates, math/code prefixes generate from a materialized copy of
+the **current quantized** student. The existing Spark sampler, not shadow
+weights or dense teacher generations, supplies the continuation. Its entire
+completion, including wrong or repetitive tokens, receives frozen-teacher KL.
+Other domains retain their admitted corpus targets. Prompts are never silently
+truncated to fit; CPU preparation checks prompt plus response-cap capacity.
+
+This route consumes more time and changes actual domain-token shares. Inspect
+the logged shares and measured throughput; do not assume a five-way catalog
+alone enforces a five-way generated-token schedule. It currently uses the
+existing sampler without device graphs/Triton decode kernels and requires
+microbatch one. Qualify longer rollouts and memory natively before enabling it
+for an unattended run. Its tests establish alignment and gradients, not optimized
+MI300X generation performance. Verifier-reward RLVR is a separate phase.
+
+## Native artifact without a second quantization pass
+
+Use a clean llama.cpp checkout at b10829,
+`5fdfa6282936576d2f352d4b97f397a109f207a6`, including its Python converter
+dependencies. First create a BF16 metadata template with the **official converter**:
+
+```sh
+python -m spark_cpt.qad_native --init /data/selected-dense-hf \
+  --llama-cpp /opt/llama.cpp --output /data/qad/native-template
+```
+
+It validates Spark geometry, local/global attention, RoPE, vocabulary and native
+tensor shapes, and binds the template SHA, dense files and tokenizer in an
+external receipt. Then export the selected exact QAD state in a fresh process:
+
+```sh
+python -m spark_cpt.qad_export \
+  --checkpoint /data/qad/run/best-kl-training-state.pt \
+  --template /data/qad/native-template/template.gguf \
+  --template-sha256 TEMPLATE_SHA_FROM_RECEIPT \
+  --llama-cpp /opt/llama.cpp --output /data/qad/candidate
+```
+
+The exporter writes trained codes and FP16 deployment scales directly, splits
+the fused gate/up tensors, and replaces every template tensor. It verifies every
+tensor with the official independent GGUF decoder before atomic publication.
+No round-to-nearest quantization of FP32 shadows occurs at export.
+
+**Exact weight reconstruction is not whole-model arithmetic equivalence.**
+BF16 training GEMMs and native GGML activation/matmul arithmetic can differ.
+The exporter marks quality and target-device qualification false.
+
+## Quality selection and evidence
+
+Held-out KL selects recovery candidates, not a release winner. Compare the
+selected dense teacher, quantized BF16 materialization, and actual Q2_K artifact
+on the same held-out math, executable code, science, instruction/tool following,
+English and all seven Indic tasks. Keep prompts, modes, sampling and caps equal.
+Measure answer correctness, unsupported claims, repetitions, unfinished thinking,
+cap-hit rates, latency and memory. Include long high-thinking tasks; a small
+short-answer set cannot establish reasoning recovery. Use paired uncertainty
+estimates before interpreting small score changes. Preserve the dense release
+fallback until the actual artifact meets the approved quality margins.
+
+Distillation can preserve a teacher's confident mistakes. It cannot by itself
+establish factual grounding, difficult-code correctness, or agent sandbox success.
+Use independently verified targets/rewards for those improvements.
+
+Local validation commands:
+
+```sh
+OMP_NUM_THREADS=1 python -m pytest spark_cpt/test_qad_int2.py \
+  spark_cpt/test_qad_data.py spark_cpt/test_qad_onpolicy.py \
+  spark_cpt/test_qat.py spark_cpt/test_train_distill.py -q
+torchrun --nnodes=1 --nproc-per-node=2 --master-addr=127.0.0.1 \
+  --master-port=29539 -m spark_cpt.test_qad_int2
+```
+
+The distributed test is CPU/Gloo and compares real Spark weight/range gradients
+against an unsplit reference with unequal assistant masks. GGUF CPU tests need
+the official `gguf` package; a development environment used gguf 0.17.1.
+Native admission, full-size ROCm throughput, native inference arithmetic,
+end-task quality and target-device performance remain separate required evidence.
