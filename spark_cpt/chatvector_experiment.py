@@ -141,7 +141,8 @@ def worker(root,arm,phase):
         enable_prefix_caching=True,enable_chunked_prefill=True,enforce_eager=False,generation_config='vllm')
     write(folder/'BACKEND.json',dict(backend,engine_ready=True))
     path=folder/'generations.jsonl';previous={}
-    binding=dict(model_sha256=identity['model_sha256'],tasks_sha256=file_sha(root/(phase+'-tasks.jsonl')))
+    binding=dict(model_sha256=identity['model_sha256'],tasks_sha256=file_sha(root/(phase+'-tasks.jsonl')),
+        source_sha256=file_sha(root/'SOURCE.json'),backend=backend['engine'],backend_version=backend['version'])
     contract=folder/'IDENTITY.json'
     if contract.exists() and json.loads(contract.read_text())!=binding:raise ValueError('generation resume identity differs')
     write(contract,binding)
