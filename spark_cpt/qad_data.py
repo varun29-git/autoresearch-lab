@@ -8,6 +8,7 @@ bound to the packing receipt's exclusions hash.
 from collections import Counter
 import hashlib
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,15 @@ from spark_cpt.data import SparkPackedData, file_sha, decode
 BUCKETS = ('math', 'code', 'science', 'agents_and_instructions', 'indic_retention')
 LANGS = ('hi', 'bn', 'ta', 'te', 'kn', 'mr', 'gu')
 MODES = ('off', 'low', 'high')
+
+
+def requested_shares(config):
+    shares = config.get('bucket_shares', {b: .2 for b in BUCKETS})
+    if (not isinstance(shares, dict) or set(shares) != set(BUCKETS)
+            or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in shares.values())
+            or not math.isclose(sum(shares.values()), 1., abs_tol=1e-9)):
+        raise ValueError('bucket_shares must give positive shares summing to one for all five categories')
+    return shares
 
 
 class QADPackedData(SparkPackedData):
@@ -137,8 +147,9 @@ def prepare(config_path, output):
     if train_families & heldout_families: raise ValueError('training/validation family or ID overlap')
     if set(train['native_cells']) != {l+'/'+m for l in LANGS for m in MODES}:
         raise ValueError('all seven Indic languages and all thinking modes required')
-    if any(abs(train['target_shares'][b]-.2) > .02 for b in BUCKETS):
-        raise ValueError('scored-target catalog must follow approved five-way mix within two percentage points')
+    shares = requested_shares(config)
+    if any(abs(train['target_shares'][b]-shares[b]) > .02 for b in BUCKETS):
+        raise ValueError('scored-target catalog differs from the requested bucket_shares by over two percentage points')
     if config['on_policy_every']:
         for bucket in ('math', 'code'):
             for mode in MODES:
@@ -150,7 +161,7 @@ def prepare(config_path, output):
     root.mkdir(parents=True)
     receipt = root/'data-admission.json'
     atomic_json(receipt, dict(schema='spark_int2_qad_data_v1', admitted=True, train=train,
-        validation=heldout, source_to_bucket=mapping, exact_family_overlap=False,
+        validation=heldout, source_to_bucket=mapping, requested_bucket_shares=shares, exact_family_overlap=False,
         semantic_decontamination='upstream packing exclusions identity; not re-proven by this audit'))
     config.pop('deadline_epoch')
     config['data_admission'] = dict(path=str(receipt), sha256=file_sha(receipt))

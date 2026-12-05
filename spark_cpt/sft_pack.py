@@ -213,11 +213,16 @@ def write_shard(job):
                     raise ValueError("token id does not fit uint16")
                 payload[b, cursor:cursor + n] = ids
                 spans = [[int(lo), int(hi)] for lo, hi in row["loss_spans"]]
+                document = {"id": row["id"], "lang": row["lang"], "source": row["source"],
+                            "mode": row["mode"]}
+                # Optional provenance survives re-packing; old SFT rows retain their schema.
+                for key in ("family", "original_id", "replay", "exposure", "loss_kind", "provenance", "bucket"):
+                    if key in row:
+                        document[key] = row[key]
                 segments.append({"start": cursor, "end": cursor + n, "content_tokens": n - 2,
                                  "document_offset": 0, "document_end": True, "eod_input": True,
                                  "last_label": None, "loss_spans": spans, "synthetic_tokens": 0,
-                                 "document": {"id": row["id"], "lang": row["lang"], "source": row["source"],
-                                              "mode": row["mode"]}})
+                                 "document": document})
                 valid += sum(hi - lo for lo, hi in spans); cursor += n
             descriptor = {"segments": segments, "used_slots": cursor,
                           "content_tokens": sum(s["content_tokens"] for s in segments),
