@@ -282,6 +282,63 @@ def clean(row,tokenizer,config,blocked_exact,blocked_grams,*,native=False,short_
     return row,None
 
 
+def restore_cell(cell,spec):
+    """Resume only SHA-verified durable packs, rebuilding state from actual tokens."""
+    import requests
+    with gzip.open(spec['download_map'],'rt') as handle: links=json.load(handle)
+    seen=Counter(); views=set(); digests=set()
+    catalog=[(str(path.relative_to(spec['cell'])),file_sha(path))
+             for split in ('train','validation')
+             for path in sorted((Path(spec['cell'])/split).glob('*.receipt.json'))]
+    identity=hashlib.sha256(json.dumps(catalog,separators=(',',':')).encode()).hexdigest()
+    if identity!=spec['receipts_sha256']: raise ValueError('resume receipt catalog differs')
+    for split in ('train','validation'):
+        for path in sorted((Path(spec['cell'])/split).glob('*.receipt.json')):
+            receipt=json.loads(path.read_text())
+            if (receipt['tokenizer_sha256']!=cell.config['tokenizer_sha256']
+                    or receipt['exclusions_sha256']!=cell.config['exclusions_sha256']
+                    or receipt['sequence_length']!=cell.config['sequence_length']):
+                raise ValueError('resume source tokenizer or exclusions differ')
+            bodies={}
+            for field in ('payload','index'):
+                item=receipt[field]
+                base='s3://'+cell.store.bucket+'/'+spec['output_prefix'].rstrip('/')+'/'
+                if not item['uri'].startswith(base): raise ValueError('resume payload outside approved source')
+                relative=item['uri'][len(base):]
+                response=requests.get(links[relative]['get'],timeout=(30,300))
+                if response.status_code!=200: raise RuntimeError('resume source GET failed: '+relative)
+                body=response.content
+                if len(body)!=item['bytes'] or hashlib.sha256(body).hexdigest()!=item['sha256']:
+                    raise ValueError('resume source checksum differs')
+                bodies[field]=body
+            payload=np.frombuffer(bodies['payload'],dtype='<u2').reshape(-1,receipt['sequence_length'])
+            count=0
+            for number,line in enumerate(bodies['index'].splitlines()):
+                for segment in orjson.loads(line)['segments']:
+                    doc=segment['document']; family=doc['family']; identifier=doc['original_id']
+                    if doc['bucket']!=cell.bucket or doc['lang']!=cell.language:
+                        raise ValueError('resume document belongs to another cell')
+                    ids=payload[number,segment['start']:segment['end']]; spans=segment['loss_spans']
+                    n=sum(hi-lo for lo,hi in spans); count+=n; digest=view_digest(family,ids,spans)
+                    if digest in digests: raise ValueError('duplicate response in resume catalog')
+                    seen[family]+=1; views.add(identifier); digests.add(digest)
+                    if split=='train':
+                        cell.selected['targets']+=n; cell.selected['views']+=1
+                        key='known_parent_new_response_targets' if doc.get('provenance',{}).get('parent_seen_in_catalog') else 'new_parent_key_targets'
+                        cell.selected[key]+=n; cell.sources[doc['source']]+=n; cell.modes[doc['mode']]+=n
+                        cell.originals.add(identifier); cell.families.add(family)
+                    else:
+                        cell.validation_targets+=n; cell.holdout_modes.add(doc['mode']); cell.seen.add(identifier)
+            if count!=receipt['valid_targets']: raise ValueError('resume label count differs')
+            target=cell.root/split/path.name; target.parent.mkdir(parents=True,exist_ok=True)
+            target.write_bytes(path.read_bytes())
+            (cell.receipts if split=='train' else cell.validation_receipts).append(receipt)
+    cell.selector.remaining-=cell.selected['targets']
+    if cell.selector.remaining<=0: raise ValueError('resume budget must leave new targets to select')
+    cell.progress()
+    return seen,views,digests
+
+
 def build(config):
     from tokenizers import Tokenizer
     identity={k:v for k,v in config.items() if k not in ('plan_sha256','upload_map')}
@@ -358,10 +415,15 @@ def build(config):
         from spark_cpt.sft_render import Renderer
         renderer=Renderer(config['template'],config['tokenizer'],config['sequence_length'])
         sources=set(config['english_sources'][bucket]); seen=Counter(); seen_views=set(); seen_digests=set()
+        if config.get('resume_cells',{}).get(cell.name):
+            seen,seen_views,seen_digests=restore_cell(cell,config['resume_cells'][cell.name])
         allow_new_response=bucket=='code' and bool(old_views)
         files=[f for f in english_files if f['key'].rsplit('/',1)[-1].split('-')[0] in sources]
         files.sort(key=lambda f:hashlib.sha256((config['seed']+f['key']).encode()).digest())
         def candidates():
+            if bucket=='code' and config.get('public_code'):
+                from spark_cpt.qad_public_code import rows
+                yield from rows(config,seen)
             if bucket=='math' and config.get('public_math'):
                 from spark_cpt.qad_public_math import rows
                 yield from rows(config)

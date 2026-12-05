@@ -105,6 +105,7 @@ def release(config):
         cell_sources=config['cell_plans'],
         receipt_prefixes={s:'release/'+s+'/receipts/' for s in sets},
         source_to_bucket=config['source_to_bucket'],bucket_shares=config['bucket_shares'],
+        assets=config.get('assets',{}),
         exposure_notes='Indic replay comes from the old selected SFT catalog. Code can use a new response to a known parent only after exact old response exclusion; semantic and later OPD overlap remain unverified.')
     identity=hashlib.sha256(json.dumps(manifest,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     manifest['plan_sha256']=identity

@@ -69,7 +69,7 @@ def audit(config):
     for prefix,path in config['payload_download_maps'].items():
         with gzip.open(path,'rt') as handle: maps[prefix]=json.load(handle)
     base='s3://'+config['bucket']+'/'+config['output_prefix'].rstrip('/')+'/'
-    with gzip.open(config['upload_map'],'rt') as handle: maps[base]=json.load(handle)
+    with gzip.open(config['upload_map'],'rt') as handle: maps.setdefault(base,{}).update(json.load(handle))
     selected={}; counts={}; sample_root=root/'reader-samples'; samples=[]; summaries={}
     for split in ('train','validation'):
         selected[split]=[]

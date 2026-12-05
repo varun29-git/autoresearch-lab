@@ -46,3 +46,36 @@ def test_direct_conversion_preserves_source_instruction_and_final_answer():
         dict(role='assistant',content='{"answer":42}')]
     assert direct_messages(text+'<|Tool|><tool_response>result</tool_response>','high') is None
     assert direct_messages(text,'low') is None
+
+
+def test_resume_reconstructs_only_durable_token_bound_state(tmp_path,monkeypatch):
+    import gzip
+    import hashlib
+    import json
+    import sys
+    from types import SimpleNamespace
+    from spark_cpt.qad_build5b import Cell,restore_cell
+    from spark_cpt.qad_shard import pack_batch
+    from spark_cpt.test_qad_shard import row
+    folder=tmp_path/'old/train'; folder.mkdir(parents=True)
+    old=row('old',7,language='en');old.update(bucket='code',source='code-source',replay=False,loss_kind='assistant')
+    receipt=pack_batch([old],folder,number=1,length=64,tokenizer_sha256='t',exclusions_sha256='e',
+                       plan_sha256='p',uri='s3://owned/old/train/en_code/shards',seed='test')
+    path=folder/'000001.receipt.json';path.write_text(json.dumps(receipt))
+    catalog=[('train/'+path.name,hashlib.sha256(path.read_bytes()).hexdigest())]
+    links={};bodies={}
+    for field in ('payload','index'):
+        item=receipt[field];relative=item['uri'][len('s3://owned/old/'):]
+        links[relative]={'get':relative};bodies[relative]=(folder/item['uri'].rsplit('/',1)[-1]).read_bytes()
+    auth=tmp_path/'links.gz'
+    with gzip.open(auth,'wt') as handle:json.dump(links,handle)
+    monkeypatch.setitem(sys.modules,'requests',SimpleNamespace(get=lambda url,**kw:SimpleNamespace(status_code=200,content=bodies[url])))
+    cell=Cell(dict(work=str(tmp_path/'new'),sequence_length=64,tokenizer_sha256='t',exclusions_sha256='e'),
+              SimpleNamespace(bucket='owned'),'en_code','code','en',100)
+    spec=dict(cell=str(folder.parent),download_map=str(auth),output_prefix='old',
+              receipts_sha256=hashlib.sha256(json.dumps(catalog,separators=(',',':')).encode()).hexdigest())
+    seen,views,digests=restore_cell(cell,spec)
+    assert cell.selected['targets']==receipt['valid_targets']
+    assert cell.selector.remaining==100-receipt['valid_targets']
+    assert cell.receipts==[receipt] and seen=={'family/old':1} and views=={'old'} and len(digests)==1
+    assert (cell.root/'train/000001.receipt.json').read_bytes()==path.read_bytes()

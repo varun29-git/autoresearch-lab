@@ -100,6 +100,14 @@ scores visible Indic answers; English reasoning remains unscored context. Replay
 exposures preserve original view/family provenance and share a held-out split.
 Code can admit a distinct response to a known problem only with the optional old
 response exclusion catalog; new solutions must not be reported as new problems.
+`qad_public_code` can fill a measured code shortfall from pinned
+OpenCodeReasoning-2 R1 references with publisher pass rate exactly one, a
+consistent critique verdict, and an exact match between final code and the
+publisher-tested solution. Prompt indices refer only to pinned upstream training
+splits. Missing descriptions retain their index position and are skipped; the
+reader never executes downloaded programs. These checks do not prove correctness
+beyond the publisher's test coverage. A verified resume reconstructs selection
+state from immutable receipts and actual tokens before adding distinct responses.
 Eligible simple exchanges may be rendered in stock thinking-off mode by removing
 explicit thought while preserving the source final answer.
 

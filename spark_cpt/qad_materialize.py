@@ -81,6 +81,15 @@ def materialize(dataset,output,*,reserve_gib=440,workers=8,metadata_only=False):
         raise ValueError('release manifest checksum differs')
     manifest=json.loads(manifest_data)
     if manifest['plan_sha256']!=ready: raise ValueError('release manifest identity differs')
+    assets={}
+    for name,spec in manifest.get('assets',{}).items():
+        if name not in ('tokenizer','template') or not spec['uri'].startswith(base):
+            raise ValueError('unapproved release asset')
+        if name=='tokenizer' and spec['sha256']!=manifest['tokenizer_sha256']:
+            raise ValueError('release tokenizer asset identity differs')
+        target=root/'assets'/('tokenizer.json' if name=='tokenizer' else 'chat_template.jinja')
+        download(s3,bucket,spec['uri'][5:].split('/',1)[1],spec,target)
+        assets[name]=str(target)
     if set(report['receipt_prefixes'])!={'train','validation'}: raise ValueError('train and validation receipts required')
     sets={}; jobs=[]; targets={}
     def read_receipt(key):
@@ -120,6 +129,7 @@ def materialize(dataset,output,*,reserve_gib=440,workers=8,metadata_only=False):
         train=dict(receipts=str(root/'train/receipts'),root=str(root/'train')),
         validation=dict(receipts=str(root/'validation/receipts'),root=str(root/'validation')),
         source_to_bucket=manifest['source_to_bucket'],bucket_shares=manifest['bucket_shares'],
+        assets=assets,
         tokenizer_sha256=manifest['tokenizer_sha256'],native_gpu_qualified=False,training_launched=False)
     (root/'materialization.json').write_text(json.dumps(result,indent=2)+'\n')
     return result
