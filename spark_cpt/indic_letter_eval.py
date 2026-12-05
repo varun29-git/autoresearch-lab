@@ -130,6 +130,95 @@ def _think_item(text, done, row, letters):
             "finished": done, "closed": closed}
 
 
+def _boxed_ready(text, n_opts):
+    if "</think>" not in text:
+        return False
+    allowed = "ABCDEFGHIJ"[: max(1, min(int(n_opts), 10))]
+    boxed = BOXED_LETTER.findall(text.split("</think>")[-1])
+    return bool(boxed and boxed[-1] in allowed)
+
+
+def _generate_think_answers(llm, tok, prompts, limits, rows, module, prior, ckpt, name, code, max_model_len):
+    """Think until the close token or a budget, then write the boxed letter.
+
+    A thought that never closes is closed for it, same as the code eval, so the letter is not
+    scored from inside an unfinished trace.
+    """
+    from vllm import SamplingParams
+    from vllm.inputs import TokensPrompt
+    from vllm.sampling_params import RepetitionDetectionParams
+
+    end_id = tok.convert_tokens_to_ids("</think>")
+    think_budget = int(os.environ.get("MMLU_THINK_BUDGET", "3072"))
+    answer_budget = int(os.environ.get("MMLU_ANSWER_TOKENS", "512"))
+    repeat = RepetitionDetectionParams(max_pattern_size=48, min_pattern_size=1,
+                                       min_count=int(os.environ.get("MMLU_REPEAT_COUNT", "6")))
+    wave = max(1, int(os.environ.get("MMLU_VLLM_WAVE", "64")))
+    encoded = {}
+    for (i, _), prompt in zip(limits, prompts):
+        ids = prompt["prompt_token_ids"] if isinstance(prompt, dict) else prompt.prompt_token_ids
+        encoded[i] = list(ids)
+    produced = {}
+    for start in range(0, len(limits), wave):
+        batch = limits[start:start + wave]
+        outs = llm.generate(
+            [TokensPrompt(prompt_token_ids=encoded[i]) for i, _ in batch],
+            [SamplingParams(temperature=0, max_tokens=max(1, min(think_budget, room)),
+                            stop=["</think>"], include_stop_str_in_output=True, skip_special_tokens=False,
+                            repetition_detection=repeat)
+             for _, room in batch])
+        for (i, _), generated in zip(batch, outs):
+            produced[i] = list(generated.outputs[0].token_ids)
+    answering = []
+    for i, room in limits:
+        ids = produced.get(i, [])
+        if end_id not in ids and len(ids) < room and len(encoded[i]) + len(ids) + 1 < max_model_len:
+            ids.append(end_id)
+        produced[i] = ids
+        text = tok.decode(ids, skip_special_tokens=False)
+        if _boxed_ready(text, len(rows[i]["opts"])):
+            _store_think(prior, ckpt, name, code, i, text, True, rows[i], module)
+        else:
+            answering.append(i)
+    left = {i: answer_budget for i in answering}
+    step = 128
+    while answering:
+        batch, answering = answering[:wave], answering[wave:]
+        usable, reqs, params = [], [], []
+        for i in batch:
+            room = min(left[i], step, max_model_len - len(encoded[i]) - len(produced[i]) - 1)
+            if room <= 0:
+                text = tok.decode(produced[i], skip_special_tokens=False)
+                _store_think(prior, ckpt, name, code, i, text, False, rows[i], module)
+                continue
+            usable.append(i)
+            reqs.append(TokensPrompt(prompt_token_ids=encoded[i] + produced[i]))
+            params.append(SamplingParams(temperature=0, max_tokens=room, skip_special_tokens=False))
+        if not usable:
+            continue
+        outs = llm.generate(reqs, params)
+        for i, generated in zip(usable, outs):
+            piece = generated.outputs[0]
+            produced[i].extend(piece.token_ids)
+            text = tok.decode(produced[i], skip_special_tokens=False)
+            left[i] -= len(piece.token_ids)
+            if (_boxed_ready(text, len(rows[i]["opts"])) or piece.finish_reason == "stop"
+                    or left[i] <= 0 or not piece.token_ids):
+                done = bool(_boxed_ready(text, len(rows[i]["opts"])) or piece.finish_reason == "stop")
+                _store_think(prior, ckpt, name, code, i, text, done, rows[i], module)
+            else:
+                answering.append(i)
+
+
+def _store_think(prior, ckpt, name, code, i, text, done, row, module):
+    item = _think_item(text, done, row, module.LETTERS)
+    item["i"] = i
+    prior[i] = item
+    _append_jsonl(ckpt, item)
+    print(json.dumps({"ckpt": f"{name}_think_{code}", "i": i, "correct": item["correct"],
+                      "closed": item["closed"], "finished": item["finished"]}), flush=True)
+
+
 def run_think_vllm(args, module, out):
     """Greedy thinking generation on vLLM. One language checkpoint at a time."""
     from transformers import AutoTokenizer
@@ -182,16 +271,7 @@ def run_think_vllm(args, module, out):
                     prior[i] = item
                     _append_jsonl(ckpt, item)
                 if prompts:
-                    outs = llm.generate(prompts, [SamplingParams(temperature=0, max_tokens=room)
-                                                  for _, room in limits])
-                    for (i, _), generated in zip(limits, outs):
-                        piece = generated.outputs[0]
-                        item = _think_item(piece.text, piece.finish_reason == "stop", rows[i], module.LETTERS)
-                        item["i"] = i
-                        prior[i] = item
-                        _append_jsonl(ckpt, item)
-                        print(json.dumps({"ckpt": f"{name}_think_{code}", "i": i,
-                                          "correct": item["correct"], "finished": item["finished"]}), flush=True)
+                    _generate_think_answers(llm, tok, prompts, limits, rows, module, prior, ckpt, name, code, max_model_len)
             items = [prior[i] for i in range(len(rows))]
             n = len(items)
             result[code] = {"n": n,

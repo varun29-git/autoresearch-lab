@@ -85,9 +85,9 @@ DIGITS = {ord(c): str(i) for block in ("०१२३४५६७८९", "০১
 
 
 def new_token_limit(requested, context, prompt_len=0):
-    """New tokens that keep prompt + answer inside the trained 4,096."""
-    del requested
-    return max(0, min(int(context), TRAINED_LENGTH) - int(prompt_len))
+    """Honor the task cap, and also keep prompt + answer inside the trained length."""
+    room = max(0, min(int(context), TRAINED_LENGTH) - int(prompt_len))
+    return max(0, min(int(requested), room))
 
 
 def batch_width(span, requested_batch):
@@ -97,6 +97,17 @@ def batch_width(span, requested_batch):
 INDIC = {"hi": "hi", "ta": "ta", "bn": "bn"}
 CALL = re.compile(r"<tool_call>(.*?)</tool_call>", re.S)
 ARG = re.compile(r"<arg_key>(.*?)</arg_key><arg_value>(.*?)</arg_value>", re.S)
+
+
+def gsm_answer_ready(text):
+    """True once the line after the think block is the final number, so a closed thought does not run on."""
+    if "</think>" not in text:
+        return False
+    answer = text.split("</think>")[-1].strip()
+    if not answer:
+        return False
+    last = answer.splitlines()[-1].strip().translate(DIGITS).replace(",", "").rstrip(".")
+    return bool(re.fullmatch(r"-?\d+(?:\.\d+)?", last))
 
 
 def last_number(text):
@@ -245,10 +256,11 @@ class Model:
                                             enable_thinking=thinking, **extra)
 
     @torch.no_grad()
-    def generate(self, prompts, max_new=TRAINED_LENGTH, *, finish=True, sample=None, on_done=None):
-        """Generate until the end token. ``finish`` stops at the trained 4,096, counting the prompt.
+    def generate(self, prompts, max_new=TRAINED_LENGTH, *, finish=True, sample=None, on_done=None, stop_when=None):
+        """Generate until the end token. ``finish`` stops at the trained length, counting the prompt.
         ``sample`` uses Spark's published temperature and top_p, and ``max_new`` is then the new-token ceiling.
-        ``on_done(i, text, finished)`` runs as soon as sequence ``i`` hits EOS or its cap."""
+        ``stop_when(text)`` ends a row once its answer is complete, so a missing end token does not run to the cap.
+        ``on_done(i, text, finished)`` runs as soon as sequence ``i`` hits EOS, the answer check, or its cap."""
         encoded = [self.tok(prompt, add_special_tokens=False)["input_ids"] for prompt in prompts]
         if sample or not finish:
             limits = [max(0, min(int(max_new), self.context - len(ids) - 1)) for ids in encoded]
@@ -271,14 +283,15 @@ class Model:
             pending.sort(key=lambda i: len(encoded[i]) + len(produced[i]))
             batch, span = [], 0
             for i in pending:
-                span = len(encoded[i]) + len(produced[i]) + CHUNK
+                span = len(encoded[i]) + limits[i]
                 if batch and len(batch) >= batch_width(span, self.batch):
                     break
                 batch.append(i)
             seqs = [encoded[i] + produced[i] for i in batch]
             longest = max(len(seq) for seq in seqs)
             room = min(limits[i] - len(produced[i]) for i in batch)
-            width = min(CHUNK, room, self.context - longest)
+            # One call keeps the KV cache. Chunking here would reread the whole prefix every 4,096 tokens.
+            width = min(room, self.context - longest)
             if width <= 0:
                 pending = [i for i in pending if i not in batch]
                 for i in batch:
@@ -301,6 +314,30 @@ class Model:
                                         top_p=float(sample["top_p"]), repetition_penalty=1.0)
                     else:
                         gen_args.update(do_sample=False)
+                    if stop_when is not None:
+                        from transformers import StoppingCriteria, StoppingCriteriaList
+
+                        class AnswerReady(StoppingCriteria):
+                            def __init__(self):
+                                self.step = 0
+                                self.done = None
+
+                            def __call__(self, input_ids, scores=None, **kwargs):
+                                self.step += 1
+                                if self.done is None or self.done.shape[0] != input_ids.shape[0]:
+                                    self.done = torch.zeros(input_ids.shape[0], dtype=torch.bool, device=input_ids.device)
+                                if self.step % 32:
+                                    return self.done
+                                for row_i in range(input_ids.shape[0]):
+                                    if bool(self.done[row_i]):
+                                        continue
+                                    text = self_tok.decode(input_ids[row_i, longest:].tolist(), skip_special_tokens=False)
+                                    if stop_when(text):
+                                        self.done[row_i] = True
+                                return self.done
+
+                        self_tok = self.tok
+                        gen_args["stopping_criteria"] = StoppingCriteriaList([AnswerReady()])
                     gen = self.model.generate(
                         input_ids=torch.tensor(rows, dtype=torch.long, device="cuda"),
                         attention_mask=torch.tensor(mask, dtype=torch.long, device="cuda"), **gen_args)
@@ -326,15 +363,20 @@ class Model:
             still = []
             for row, i in enumerate(batch):
                 new = gen[row, longest:].tolist()
+                while new and new[-1] == pad:
+                    new.pop()
                 if self.eos in new:
                     produced[i].extend(new[:new.index(self.eos)])
                     report(i, True)
+                    continue
+                produced[i].extend(new)
+                text = self.tok.decode(produced[i], skip_special_tokens=False)
+                if stop_when is not None and stop_when(text):
+                    report(i, True)
+                elif len(produced[i]) < limits[i] and len(encoded[i]) + len(produced[i]) + 1 < self.context:
+                    still.append(i)
                 else:
-                    produced[i].extend(new)
-                    if len(produced[i]) < limits[i] and len(encoded[i]) + len(produced[i]) + 1 < self.context:
-                        still.append(i)
-                    else:
-                        report(i, False)
+                    report(i, False)
             pending = [i for i in pending if i not in batch] + still
         for i in range(len(encoded)):
             report(i, finished[i])
@@ -346,7 +388,13 @@ def ifeval_scorer():
     import importlib.util
     import sys
     import types
-    root = Path(importlib.util.find_spec("lm_eval").submodule_search_locations[0])
+    spec = importlib.util.find_spec("lm_eval")
+    if spec is not None and spec.submodule_search_locations:
+        root = Path(spec.submodule_search_locations[0])
+    else:
+        # The vLLM interpreter does not have lm-eval installed. The checkers are loaded
+        # from the eval venv's copy of the task files, not by importing that package.
+        root = Path(os.environ.get("IFEVAL_LM_EVAL", "/root/venv/lib/python3.10/site-packages/lm_eval"))
     for name, path in (("lm_eval", root), ("lm_eval.tasks", root / "tasks"), ("lm_eval.tasks.ifeval", root / "tasks/ifeval")):
         if name not in sys.modules:
             module = types.ModuleType(name); module.__path__ = [str(path)]; sys.modules[name] = module
@@ -419,11 +467,25 @@ def generate_scored(model, prompts, score, **gen_kw):
     return items
 
 
+def _slice_bound(token, n):
+    token = token.strip()
+    if "/" in token:
+        num, den = token.split("/", 1)
+        return int(int(num) * n / int(den))
+    return int(float(token) * n)
+
+
 def take_shard(rows):
+    """Honor EVAL_SLICE=start:end (counts or a/b fractions) so several GPUs can split one task."""
+    rows = list(rows)
+    spec = os.environ.get("EVAL_SLICE")
+    if spec:
+        start, end = spec.split(":", 1)
+        return rows[_slice_bound(start, len(rows)):_slice_bound(end, len(rows))]
     index, count = SHARD
     if count <= 1:
-        return list(rows)
-    return list(rows)[index::count]
+        return rows
+    return rows[index::count]
 
 
 def ifeval(model):
@@ -476,7 +538,8 @@ def gsm_items(model, rows, question, answer, thinking, max_new, tag, samples=1, 
         ckpt_append(item)
 
     if prompts:
-        model.generate(prompts, cap, finish=finish, sample=sample, on_done=on_done)
+        ready = gsm_answer_ready if thinking and sample is None else None
+        model.generate(prompts, cap, finish=finish, sample=sample, on_done=on_done, stop_when=ready)
     items = []
     for i, _row in enumerate(rows):
         for s in range(samples):
@@ -846,10 +909,15 @@ def math500_think_passk(model):
     return summary, items
 
 
-def aime2026(model):
-    """AIME 2026, four samples, Spark's published decoding. The new-token ceiling is 4,096."""
+AIME_SETS = {2024: ("HuggingFaceH4/aime_2024", "train"), 2025: ("math-ai/aime25", "test"),
+             2026: ("math-ai/aime26", "test")}
+
+
+def aime2026(model, year=2026):
+    """AIME ``year``, four samples, Spark's published decoding. The new-token ceiling is 4,096."""
     from datasets import load_dataset
-    rows = take_shard(load_dataset("math-ai/aime26", split="test"))
+    repo, split = AIME_SETS[year]
+    rows = take_shard(load_dataset(repo, split=split))
     ask = "\nPut the final answer in \\boxed{}."
     samples = int(os.environ.get("AIME_SAMPLES", "4"))
     prompts, golds = [], []
@@ -868,6 +936,98 @@ def aime2026(model):
         items.append({"correct": pred == gold, "finished": done, "pred": pred, "gold": gold,
                       "tail": text[-200:], **shape(text)})
     return {"accuracy": mean(item["correct"] for item in items), "n": len(rows), "samples": samples}, items
+
+
+def code_answer_ready(text):
+    """A closed code fence after the think tag. Bare functions still score, but they do not cut generation short."""
+    if "</think>" not in text:
+        return False
+    from spark_cpt.rl_code import FENCE
+    return bool(FENCE.search(text.rsplit("</think>", 1)[-1]))
+
+
+def run_code_tasks(model, prompts, programs_for):
+    """Greedy answers to ``prompts``; ``programs_for(i, code)`` builds the test program for answer ``i``.
+
+    Rows are checkpointed as they finish. The cap is 8,192 new tokens, and a closed code fence
+    ends that row early. With ``CODE_SANDBOX=off`` the programs are only stored.
+    """
+    from spark_cpt.rl_code import extract_code
+    saved = {item["i"]: item for item in ckpt_load() if isinstance(item.get("i"), int)}
+    todo = [i for i in range(len(prompts)) if i not in saved]
+
+    def on_done(j, text, done):
+        i = todo[j]
+        code = extract_code(text)
+        item = {"i": i, "correct": None, "finished": done, "has_code": bool(code),
+                "program": programs_for(i, code) if code else None, "tail": text[-300:], **shape(text)}
+        saved[i] = item
+        ckpt_append(item)
+
+    if todo:
+        model.generate([prompts[i] for i in todo], int(os.environ.get("CODE_NEW_TOKENS", "8192")),
+                       finish=False, on_done=on_done, stop_when=code_answer_ready)
+    items = []
+    for i in range(len(prompts)):
+        items.append(saved.get(i) or {"i": i, "correct": None, "finished": False, "has_code": False,
+                                      "program": None, "tail": "", "chars": 0, "closed_think": False,
+                                      "tool_call": False})
+    if os.environ.get("CODE_SANDBOX", "on") == "off":
+        return {"pass@1": None, "n": len(items), "graded": False}, items
+    pending = [item for item in items if item.get("correct") is None]
+    if pending:
+        grade_code_items(pending)
+        path = ckpt_path()
+        if path is not None:
+            path.write_text("".join(json.dumps(item, ensure_ascii=False) + "\n" for item in items))
+    return {"pass@1": mean(bool(item["correct"]) for item in items), "n": len(items), "graded": True}, items
+
+
+def grade_code_items(items, workers=16):
+    """Run each stored program in the ``rl_code`` sandbox; sets ``correct`` and returns the summary."""
+    from concurrent.futures import ThreadPoolExecutor
+    from spark_cpt.rl_code import run_script
+    with ThreadPoolExecutor(workers) as pool:
+        passed = list(pool.map(lambda item: bool(item["program"]) and run_script(item["program"], seconds=20),
+                               items))
+    for item, ok in zip(items, passed):
+        item["correct"] = ok
+    return {"pass@1": mean(passed), "n": len(items), "graded": True}
+
+
+def humaneval(model):
+    """HumanEval pass@1, greedy: the last fenced block must define the entry point and pass ``check``."""
+    from datasets import load_dataset
+    rows = take_shard(load_dataset("openai/openai_humaneval", split="test"))
+    ask = ("Complete the following Python function. Reply with the full function, including any imports, "
+           "in one ```python code block.\n\n```python\n{}```")
+    prompts = [model.prompt([{"role": "user", "content": ask.format(row["prompt"])}], thinking=thinking_on())
+               for row in rows]
+
+    def program(i, code):
+        row = rows[i]
+        body = code if f"def {row['entry_point']}" in code else row["prompt"] + code
+        return f"{body}\n\n{row['test']}\n\ncheck({row['entry_point']})\n"
+
+    return run_code_tasks(model, prompts, program)
+
+
+def mbpp(model):
+    """MBPP (sanitized test, 257) pass@1, greedy: the last fenced block must pass the listed asserts."""
+    from datasets import load_dataset
+    rows = take_shard(load_dataset("google-research-datasets/mbpp", "sanitized", split="test"))
+    prompts = []
+    for row in rows:
+        tests = "\n".join(row["test_list"])
+        ask = (f"{row['prompt']}\nYour code should pass these tests:\n\n{tests}\n\n"
+               "Reply with the Python solution in one ```python code block.")
+        prompts.append(model.prompt([{"role": "user", "content": ask}], thinking=thinking_on()))
+
+    def program(i, code):
+        row = rows[i]
+        return "\n".join([*row["test_imports"], code, *row["test_list"]]) + "\n"
+
+    return run_code_tasks(model, prompts, program)
 
 
 def ifbench(model):
@@ -1109,7 +1269,8 @@ TASKS = {"ifeval": ifeval, "gsm8k": gsm8k, "gsm8k_indic": gsm8k_indic, "bfcl_sim
          "math500_think": lambda m: math500(m, thinking=True),
          "gsm8k_think_passk": gsm8k_think_passk, "math500_think_passk": math500_think_passk,
          "gpqa_diamond": gpqa_diamond, "indic_tool": indic_tool,
-         "aime2026": aime2026, "ifbench": ifbench,
+         "aime2024": lambda model: aime2026(model, 2024), "aime2025": lambda model: aime2026(model, 2025),
+         "aime2026": aime2026, "ifbench": ifbench, "humaneval": humaneval, "mbpp": mbpp,
          "indic_ifeval": indic_ifeval, "indic_identity": indic_identity, "flores_indic": flores_indic}
 
 
@@ -1134,7 +1295,117 @@ class VllmModel:
         return self.tok.apply_chat_template(messages, tools=tools, tokenize=False, add_generation_prompt=True,
                                             enable_thinking=thinking, **extra)
 
-    def generate(self, prompts, max_new=TRAINED_LENGTH, *, finish=True, sample=None, on_done=None):
+    def _think_ids(self):
+        if not hasattr(self, "_think_start"):
+            self._think_start = self.tok.convert_tokens_to_ids("<think>")
+            self._think_end = self.tok.convert_tokens_to_ids("</think>")
+        return self._think_start, self._think_end
+
+    def _think_is_open(self, ids):
+        start, end = self._think_ids()
+        if not isinstance(start, int) or not isinstance(end, int) or start < 0 or end < 0:
+            return False
+        last_start = last_end = -1
+        for i, tok in enumerate(ids):
+            if tok == start:
+                last_start = i
+            elif tok == end:
+                last_end = i
+        return last_start > last_end
+
+    def _generate_with_think_close(self, encoded, limits, on_done, stop_when):
+        """Keep high thinking, but do not let an open think consume the whole cap.
+
+        Generation stops at ``</think>``, at a repeated tail, or at ``CODE_THINK_TOKENS``
+        (default 5,120, above every thought that previously closed on its own). A missing
+        close token is appended, then the answer continues for ``CODE_ANSWER_TOKENS`` and
+        stops when ``stop_when`` sees a closed code fence.
+        """
+        from vllm import SamplingParams
+        from vllm.inputs import TokensPrompt
+        from vllm.sampling_params import RepetitionDetectionParams
+
+        _, end_id = self._think_ids()
+        think_budget = int(os.environ.get("CODE_THINK_TOKENS", "5120"))
+        answer_budget = int(os.environ.get("CODE_ANSWER_TOKENS", "2048"))
+        repeat_count = int(os.environ.get("CODE_REPEAT_COUNT", "6"))
+        repeat = RepetitionDetectionParams(max_pattern_size=48, min_pattern_size=1, min_count=repeat_count)
+        print(json.dumps({"think_close": True, "think_tokens": think_budget,
+                          "answer_tokens": answer_budget, "repeat_min_count": repeat_count}), flush=True)
+        produced = [[] for _ in encoded]
+        texts = [""] * len(encoded)
+        finished = [False] * len(encoded)
+        reported = set()
+
+        def report(i, done):
+            if on_done is None or i in reported:
+                return
+            reported.add(i)
+            finished[i] = done
+            on_done(i, texts[i], done)
+
+        pending = [i for i, room in enumerate(limits) if room > 0]
+        for i in range(len(encoded)):
+            if i not in pending:
+                report(i, False)
+        wave = max(1, int(os.environ.get("EVAL_VLLM_WAVE", "128")))
+        for start in range(0, len(pending), wave):
+            batch = pending[start:start + wave]
+            params = []
+            for i in batch:
+                params.append(SamplingParams(
+                    temperature=0, max_tokens=max(1, min(think_budget, limits[i])),
+                    stop=["</think>"], include_stop_str_in_output=True, skip_special_tokens=False,
+                    repetition_detection=repeat))
+            outs = self.llm.generate([TokensPrompt(prompt_token_ids=encoded[i]) for i in batch], params)
+            for i, out in zip(batch, outs):
+                produced[i] = list(out.outputs[0].token_ids)
+                texts[i] = self.tok.decode(produced[i], skip_special_tokens=False)
+
+        answering = []
+        for i in pending:
+            if "</think>" in texts[i] and stop_when(texts[i]):
+                report(i, True)
+                continue
+            if end_id not in produced[i]:
+                if len(produced[i]) >= limits[i] or len(encoded[i]) + len(produced[i]) + 1 >= self.context:
+                    report(i, False)
+                    continue
+                produced[i].append(end_id)
+                texts[i] = self.tok.decode(produced[i], skip_special_tokens=False)
+            answering.append(i)
+
+        step = int(os.environ.get("CODE_ANSWER_STEP", "256"))
+        left = {i: min(answer_budget, max(0, limits[i] - len(produced[i]))) for i in answering}
+        while answering:
+            batch, answering = answering[:wave], answering[wave:]
+            params, prompts, usable = [], [], []
+            for i in batch:
+                room = min(left[i], step, self.context - len(encoded[i]) - len(produced[i]) - 1)
+                if room <= 0:
+                    report(i, stop_when(texts[i]))
+                    continue
+                usable.append(i)
+                params.append(SamplingParams(temperature=0, max_tokens=room, skip_special_tokens=False))
+                prompts.append(TokensPrompt(prompt_token_ids=encoded[i] + produced[i]))
+            if not usable:
+                continue
+            outs = self.llm.generate(prompts, params)
+            for i, out in zip(usable, outs):
+                piece = out.outputs[0]
+                new = list(piece.token_ids)
+                produced[i].extend(new)
+                texts[i] = self.tok.decode(produced[i], skip_special_tokens=False)
+                left[i] -= len(new)
+                if stop_when(texts[i]) or piece.finish_reason == "stop" or left[i] <= 0 or not new:
+                    report(i, bool(stop_when(texts[i]) or piece.finish_reason == "stop"))
+                else:
+                    answering.append(i)
+        for i in range(len(encoded)):
+            report(i, finished[i])
+        return list(zip(texts, finished))
+
+    def generate(self, prompts, max_new=TRAINED_LENGTH, *, finish=True, sample=None, on_done=None, stop_when=None):
         from vllm import SamplingParams
         from vllm.inputs import TokensPrompt
         encoded = [self.tok(prompt, add_special_tokens=False)["input_ids"] for prompt in prompts]
@@ -1142,6 +1413,9 @@ class VllmModel:
             limits = [max(0, min(int(max_new), self.context - len(ids) - 1)) for ids in encoded]
         else:
             limits = [new_token_limit(max_new, self.context, len(ids)) for ids in encoded]
+        if (stop_when is not None and sample is None and encoded
+                and all(self._think_is_open(ids) for ids in encoded)):
+            return self._generate_with_think_close(encoded, limits, on_done, stop_when)
         pending = []
         for i, room in enumerate(limits):
             if room > 0:
@@ -1170,6 +1444,79 @@ class VllmModel:
         return list(zip(texts, done))
 
 
+class SamplerModel:
+    """Same ``prompt`` / ``generate`` contract as ``Model``, decoded by the RL rollout sampler.
+
+    ``path`` is the Spark HF directory (tokenizer, chat template, architecture); ``weights``, when given,
+    is a trainer checkpoint whose ``model`` state replaces its weights. Rows per wave are bounded by ``EVAL_ROW_TOKENS``
+    (rows times prompt-plus-cap). Sampled draws use temperature only: the kernel sampler has no top-p.
+    """
+
+    def __init__(self, path, weights, batch):
+        from types import SimpleNamespace
+        from transformers import AutoTokenizer
+        from spark_cpt.rollout import Sampler
+        from spark_cpt.train import build_model
+        self.tok = AutoTokenizer.from_pretrained(path, trust_remote_code=True)
+        self.context = int(os.environ.get("EVAL_CONTEXT_LEN", "32768"))
+        model, _ = build_model(SimpleNamespace(portable=False), self.context, path=path)
+        if weights:
+            state = torch.load(weights, map_location="cpu", mmap=True, weights_only=False)["model"]
+            model.load_state_dict(state, strict=True)
+            del state
+        if os.environ.get("EVAL_BRIDGE"):
+            from spark_cpt.opd_bridge import install
+            install(model, os.environ["EVAL_BRIDGE"])
+        eos = {1} | ({self.tok.eos_token_id} if self.tok.eos_token_id is not None else set())
+        self.sampler = Sampler(model, eos_ids=tuple(sorted(eos)), pad_id=2)
+        self.batch = batch
+        self.row_tokens = int(os.environ.get("EVAL_ROW_TOKENS", str(64 * 20480)))
+        self.seed = 0
+
+    def prompt(self, messages, tools=None, thinking=False):
+        extra = {"reasoning_effort": "high"} if thinking else {}
+        return self.tok.apply_chat_template(messages, tools=tools, tokenize=False, add_generation_prompt=True,
+                                            enable_thinking=thinking, **extra)
+
+    def generate(self, prompts, max_new=TRAINED_LENGTH, *, finish=True, sample=None, on_done=None, stop_when=None):
+        from spark_cpt.rollout import rollout_attention
+        encoded = [self.tok(prompt, add_special_tokens=False)["input_ids"] for prompt in prompts]
+        if sample or not finish:
+            limits = [max(0, min(int(max_new), self.context - len(ids) - 1)) for ids in encoded]
+        else:
+            limits = [new_token_limit(max_new, self.context, len(ids)) for ids in encoded]
+        texts, done = [""] * len(prompts), [False] * len(prompts)
+        pending = []
+        for i, room in enumerate(limits):
+            if room > 0:
+                pending.append(i)
+            elif on_done is not None:
+                on_done(i, "", False)
+        pending.sort(key=lambda i: (limits[i], len(encoded[i])))
+        temperature = float(sample["temperature"]) if sample else 0.0
+        while pending:
+            wave, longest, most = [], 0, 0
+            for i in pending:
+                # The fast sampler allocates at least 16,384 cache positions per row, in steps of 4,096.
+                span = max(16384, -(-(max(longest, len(encoded[i])) + max(most, limits[i])) // 4096) * 4096)
+                if wave and (len(wave) >= self.batch or (len(wave) + 1) * span > self.row_tokens):
+                    break
+                wave.append(i)
+                longest, most = max(longest, len(encoded[i])), max(most, limits[i])
+            pending = pending[len(wave):]
+            self.seed += 1
+            with rollout_attention():
+                results = self.sampler.generate([encoded[i] for i in wave], [limits[i] for i in wave],
+                                                temperature=temperature, seed=self.seed)
+            for i, result in zip(wave, results):
+                ids = result["ids"][:-1] if result["finished"] else result["ids"]
+                texts[i] = self.tok.decode(ids, skip_special_tokens=False)
+                done[i] = result["finished"]
+                if on_done is not None:
+                    on_done(i, texts[i], done[i])
+        return list(zip(texts, done))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--model", required=True, help="Spark safetensors directory")
@@ -1182,8 +1529,10 @@ def main():
     parser.add_argument("--shard", type=int, default=0)
     parser.add_argument("--shards", type=int, default=1)
     parser.add_argument("--indic-tool-data", nargs="*", default=[], help="i5_recheck heldout/*.jsonl files")
-    parser.add_argument("--engine", choices=("hf", "vllm"), default="hf",
-                        help="vLLM uses the Spark2.5 plugin; checkpoints are the same jsonl")
+    parser.add_argument("--engine", choices=("hf", "vllm", "sampler"), default="hf",
+                        help="vLLM uses the Spark2.5 plugin; sampler is the RL rollout decoder; "
+                             "checkpoints are the same jsonl")
+    parser.add_argument("--weights", help="trainer checkpoint for --engine sampler")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     if "x26-4b" in args.model or "4b-65k" in args.model:
@@ -1197,7 +1546,10 @@ def main():
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
     path = out / f"{args.name}.json"
     result = json.loads(path.read_text()) if path.exists() else {"model": args.model, "tasks": {}}
-    model = VllmModel(args.model) if args.engine == "vllm" else Model(args.model, args.batch)
+    if args.engine == "sampler":
+        model = SamplerModel(args.model, args.weights, args.batch)
+    else:
+        model = VllmModel(args.model) if args.engine == "vllm" else Model(args.model, args.batch)
     for task in args.tasks.split(","):
         if task in result["tasks"] and not result["tasks"][task].get("partial"):
             continue
