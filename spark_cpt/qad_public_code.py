@@ -97,7 +97,7 @@ def load_prompts(config):
     return prompts
 
 
-def rows(config,seen):
+def rows(config,seen,seen_views=(),blocked_prompt=None,dropped=None):
     from huggingface_hub import HfApi,HfFileSystem
     import pyarrow.parquet as pq
     from spark_cpt.sft_render import Renderer
@@ -117,10 +117,10 @@ def rows(config,seen):
                     for record in batch.to_pylist():
                         if record.get('split')!='train': continue
                         if str(record.get('license','')).lower() not in LICENSES: continue
+                        identity='ocr2/'+record['id']
+                        if identity in seen_views: continue
                         source=record.get('dataset')
                         if source not in prompts: continue
-                        pair=reference(record)
-                        if pair is None: continue
                         try:
                             index=int(record['index'])
                             if index<0: continue
@@ -129,13 +129,17 @@ def rows(config,seen):
                         if not isinstance(problem,str) or not problem.strip(): continue
                         family='english-user-turns/'+hashlib.sha256(json.dumps([problem],ensure_ascii=True).encode()).hexdigest()[:16]
                         if seen[family]>=config.get('max_code_views_per_family',2): continue
+                        if blocked_prompt is not None and blocked_prompt(problem):
+                            if dropped is not None:dropped['benchmark_prompt_overlap_before_tokenization']+=1
+                            continue
+                        pair=reference(record)
+                        if pair is None: continue
                         thought,answer=pair
                         direct=int(hashlib.sha256(family.encode()).hexdigest()[:8],16)%10==0
                         messages=[dict(role='user',content=problem),dict(role='assistant',content=answer)]
                         if not direct: messages[-1]['reasoning_content']=thought
                         rendered,reason=renderer.render(messages,'en',effort='low' if len(thought)<=6000 else 'high')
                         if reason: continue
-                        identity='ocr2/'+record['id']
                         yield dict(rendered,id=identity,original_id=identity,family=family,lang='en',source='en_ocr2_pass1',
                             provenance=dict(repo=spec['repo'],revision=spec['revision'],file=path,
                                 prompt_source=source,prompt_revision=spec['prompt_sources'][source]['revision'],

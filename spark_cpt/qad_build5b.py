@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import io
+from functools import lru_cache
 import json
 import multiprocessing
 import os
@@ -70,6 +71,12 @@ def fingerprints(text):
     words=normalized(text).split()
     return (hashlib.blake2b(' '.join(words[i:i+13]).encode(),digest_size=8).digest()
             for i in range(max(0,len(words)-12)))
+
+
+def benchmark_overlap(prompt,blocked_exact,blocked_grams,short_matcher):
+    norm=normalized(prompt)
+    short_hit=short_matcher is not None and next(short_matcher.iter(' '+norm+' '),None) is not None
+    return norm in blocked_exact or short_hit or any(g in blocked_grams for g in fingerprints(prompt))
 
 
 def tool_trace_ok(text):
@@ -258,9 +265,7 @@ def clean(row,tokenizer,config,blocked_exact,blocked_grams,*,native=False,short_
         if m[1]=='User': prompts.append(text[m.end():marks[i+1].start() if i+1<len(marks) else len(text)].replace(END,'').replace('<｜start▁of▁sentence｜>',''))
     if not prompts: return None,'missing_user_prompt'
     for prompt in prompts:
-        norm=normalized(prompt)
-        short_hit=short_matcher is not None and next(short_matcher.iter(' '+norm+' '),None) is not None
-        if norm in blocked_exact or short_hit or any(g in blocked_grams for g in fingerprints(prompt)):
+        if benchmark_overlap(prompt,blocked_exact,blocked_grams,short_matcher):
             return None,'benchmark_prompt_overlap'
     trained='\n'.join(tokenizer.decode(row['ids'][lo:hi],skip_special_tokens=True) for lo,hi in row['loss_spans'])
     if not native and (not answer_consistent(trained,'en') or not answer_consistent(final,'en')):
@@ -285,7 +290,10 @@ def clean(row,tokenizer,config,blocked_exact,blocked_grams,*,native=False,short_
 def restore_cell(cell,spec):
     """Resume only SHA-verified durable packs, rebuilding state from actual tokens."""
     import requests
-    with gzip.open(spec['download_map'],'rt') as handle: links=json.load(handle)
+    link_sets={}
+    paths=spec.get('download_maps') or {'s3://'+cell.store.bucket+'/'+spec['output_prefix'].rstrip('/')+'/':spec['download_map']}
+    for prefix,path in paths.items():
+        with gzip.open(path,'rt') as handle:link_sets[prefix]=json.load(handle)
     seen=Counter(); views=set(); digests=set()
     catalog=[(str(path.relative_to(spec['cell'])),file_sha(path))
              for split in ('train','validation')
@@ -302,10 +310,10 @@ def restore_cell(cell,spec):
             bodies={}
             for field in ('payload','index'):
                 item=receipt[field]
-                base='s3://'+cell.store.bucket+'/'+spec['output_prefix'].rstrip('/')+'/'
-                if not item['uri'].startswith(base): raise ValueError('resume payload outside approved source')
+                base=next((p for p in sorted(link_sets,key=len,reverse=True) if item['uri'].startswith(p)),None)
+                if base is None: raise ValueError('resume payload outside approved source')
                 relative=item['uri'][len(base):]
-                response=requests.get(links[relative]['get'],timeout=(30,300))
+                response=requests.get(link_sets[base][relative]['get'],timeout=(30,300))
                 if response.status_code!=200: raise RuntimeError('resume source GET failed: '+relative)
                 body=response.content
                 if len(body)!=item['bytes'] or hashlib.sha256(body).hexdigest()!=item['sha256']:
@@ -418,12 +426,15 @@ def build(config):
         if config.get('resume_cells',{}).get(cell.name):
             seen,seen_views,seen_digests=restore_cell(cell,config['resume_cells'][cell.name])
         allow_new_response=bucket=='code' and bool(old_views)
+        @lru_cache(maxsize=100000)
+        def blocked_prompt(text):
+            return benchmark_overlap(text,blocked_exact,blocked_grams,short_matcher)
         files=[f for f in english_files if f['key'].rsplit('/',1)[-1].split('-')[0] in sources]
         files.sort(key=lambda f:hashlib.sha256((config['seed']+f['key']).encode()).digest())
         def candidates():
             if bucket=='code' and config.get('public_code'):
                 from spark_cpt.qad_public_code import rows
-                yield from rows(config,seen)
+                yield from rows(config,seen,seen_views,blocked_prompt,cell.dropped)
             if bucket=='math' and config.get('public_math'):
                 from spark_cpt.qad_public_math import rows
                 yield from rows(config)
