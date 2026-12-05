@@ -59,8 +59,10 @@ Create a JSON draft outside the repository. Required fields:
 | `source_to_bucket` | Explicit mapping of every source name to one of the five categories below. |
 
 Categories are `math`, `code`, `science`, `agents_and_instructions`, and
-`indic_retention`. Each must contain **20% of scored assistant targets, within
-two percentage points**. This is a catalog admission condition, not a guarantee
+`indic_retention`. The default is **20% of scored assistant targets per category**;
+an explicit `bucket_shares` mapping may instead set positive shares summing to one
+for all five categories. Admission allows two percentage points around those
+requested shares. This is a catalog admission condition, not a guarantee
 that every individual update has that mix. Every category needs all three modes,
 and the catalog must include English. Indic retention requires hi, bn, ta,
 te, kn, mr and gu, each in off/low/high modes. English is not native retention.
@@ -70,7 +72,8 @@ duplicate views, train/validation ID-or-family overlap, mode/language coverage,
 and a nonempty upstream benchmark-exclusion identity. It cannot reconstruct
 semantic decontamination or missing original family provenance from metadata.
 An exclusion-list hash alone is not proof that every benchmark leak was removed.
-These tools admit existing packs; they do not download or manufacture data.
+The admission tool verifies existing packs. The separate CPU source preparation
+and release tools below build packs without loading a model.
 
 ```sh
 python -m spark_cpt.qad_data \
@@ -80,6 +83,55 @@ python -m spark_cpt.qad_data \
 
 This writes immutable `data-admission.json`, `config.json` and `preparation.json`.
 Training refuses a changed admitted catalog or source classification.
+
+### CPU source selection, release and download
+
+`qad_source_catalog` reconstructs old selected SFT family and response catalogs
+from checksum-bound receipts. This establishes catalog overlap, not exactly
+which examples a particular saved checkpoint consumed. `qad_exclusions` prepares
+public benchmark exclusions; `qad_public_math` reads pinned publisher-verified
+math references with an explicitly closed synchronous Parquet reader.
+
+`qad_build5b` takes an external, hash-bound selection configuration. Whole
+conversations are selected to exact scored-target budgets, packed into 32K rows,
+decoded to check assistant masks, and uploaded with independent SHA verification.
+It rejects incomplete tool observations and over-cap turns. Native retention
+scores visible Indic answers; English reasoning remains unscored context. Replay
+exposures preserve original view/family provenance and share a held-out split.
+Code can admit a distinct response to a known problem only with the optional old
+response exclusion catalog; new solutions must not be reported as new problems.
+Eligible simple exchanges may be rendered in stock thinking-off mode by removing
+explicit thought while preserving the source final answer.
+
+`qad_release` selects completed cells, verifies exact category budgets and mode
+coverage, then registers only their receipts. Replaced or incomplete candidates
+are excluded. If two-rank alignment needs one more row, `qad_alignment` moves a
+whole document and verifies that its inputs and targets are unchanged. The
+release manifest, `COMPLETE.json`, and finally `READY` bind the completed catalog.
+
+For the requested first 5B slice, use explicit shares of `0.5` native retention
+and `0.125` each for English math, code, science, and agents/instructions. This is
+**5B scored targets**, not 5B total input slots: prompts, English thought in the
+native slice, and padding add processing cost. The seven Indic languages have
+equal target budgets up to integer rounding. English responses are not silently
+looped to fill a shortfall. Publisher verification and structural filtering do
+not establish factual correctness of every reasoning step or executable code.
+
+Download a completed release outside the repository:
+
+```sh
+python -m spark_cpt.qad_materialize --dataset s3://BUCKET/RELEASE_PREFIX \
+  --out /data/qad/first5b --metadata-only
+python -m spark_cpt.qad_materialize --dataset s3://BUCKET/RELEASE_PREFIX \
+  --out /data/qad/first5b
+```
+
+The metadata pass checks release identity, receipts and budgets. The full pass
+hashes payloads before atomic replacement and reserves 440 GiB by default;
+change that reserve only for the intended storage policy. Its generated
+`materialization.json` supplies local train/validation paths, source mapping and
+category shares for the ordinary admission step. A completed CPU dataset is
+not native GPU qualification or permission to start training.
 
 Defaults are conservative starting settings, not tuned claims: LR `1e-5`,
 AdamW `(0.9, 0.95)`, zero weight decay, gradient clipping `1`, microbatch `1`,
