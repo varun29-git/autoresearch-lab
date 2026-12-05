@@ -18,6 +18,7 @@ import orjson
 
 from spark_cpt.data import SparkPackedData
 from spark_cpt.qad_release import validate
+from spark_cpt.qad_public_code import LICENSES
 
 
 def fetch(maps,spec):
@@ -50,6 +51,12 @@ def descriptors(receipt,data,split,seen):
                 totals[category+'/'+value]+=n
             if doc['bucket']=='indic_retention' and (doc['loss_kind']!='native_visible' or not doc['replay']):
                 raise ValueError('native replay provenance differs')
+            if doc['source']=='en_ocr2_pass1':
+                provenance=doc['provenance']
+                if (provenance.get('publisher_execution_pass_rate')!=1.0
+                        or provenance.get('executed_solution_matches_final_code') is not True
+                        or provenance.get('license','').lower() not in LICENSES):
+                    raise ValueError('public code execution/license selection differs')
     if dict(totals)!=receipt['qad_counts'] or views!=receipt['qad_views']:
         raise ValueError('independent descriptor count differs from receipt')
     return views
@@ -80,7 +87,8 @@ def audit(config):
                 response=requests.get(maps[base][relative]['get'],timeout=(30,180))
                 if response.status_code!=200: raise RuntimeError('released receipt GET failed: '+relative)
                 receipt=orjson.loads(response.content); selected[split].append(receipt)
-                if number==0: samples.append((split,cell,receipt))
+                if number==0 or (cell=='en_code' and number==len(paths)-1):
+                    samples.append((split,cell,receipt))
         seen=set(); views=0
         # Keep only eight descriptor bodies resident at a time.
         entries=selected[split]

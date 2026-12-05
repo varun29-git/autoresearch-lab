@@ -3,7 +3,7 @@ import io
 
 import pytest
 
-from spark_cpt.qad_materialize import download,location
+from spark_cpt.qad_materialize import download,location,claim_output
 
 
 def test_materialized_paths_follow_the_actual_reader_and_reject_external_data(tmp_path):
@@ -25,3 +25,10 @@ def test_corrupt_download_never_replaces_an_existing_file(tmp_path):
     with pytest.raises(ValueError,match='checksum differs'): download(Client(),'owned','key',spec,target)
     assert target.read_bytes()==b'previous'
     assert not list(tmp_path.glob('*.download-*'))
+
+
+def test_partial_materializations_cannot_mix_releases(tmp_path):
+    claim_output(tmp_path,'first')
+    (tmp_path/'train').mkdir()
+    claim_output(tmp_path,'first')
+    with pytest.raises(ValueError,match='different release'): claim_output(tmp_path,'second')

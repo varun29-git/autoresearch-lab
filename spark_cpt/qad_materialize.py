@@ -20,6 +20,23 @@ from spark_cpt.qad_release import validate
 NAME=re.compile(r'part-\d{6}\.(?:uint16|segments\.jsonl|offsets\.uint64)$')
 
 
+def claim_output(root,identity):
+    """Bind partial downloads too, so a failed attempt cannot mix two releases."""
+    marker=Path(root)/'release-identity.json'
+    if marker.exists():
+        if json.loads(marker.read_text())['plan_sha256']!=identity:
+            raise ValueError('output already belongs to a different release')
+        return
+    previous=Path(root)/'materialization.json'
+    if previous.exists():
+        if json.loads(previous.read_text())['plan_sha256']!=identity:
+            raise ValueError('output already belongs to a different release')
+    elif any(Path(root).iterdir()):
+        raise ValueError('output is nonempty without a release identity; use a fresh directory')
+    with marker.open('x') as handle:
+        json.dump(dict(plan_sha256=identity),handle); handle.write('\n'); handle.flush(); os.fsync(handle.fileno())
+
+
 def location(uri,bucket,prefix,root,split):
     base='s3://'+bucket+'/'+prefix.rstrip('/')+'/'
     if not uri.startswith(base): raise ValueError('artifact outside approved dataset prefix')
@@ -70,9 +87,7 @@ def materialize(dataset,output,*,reserve_gib=440,workers=8,metadata_only=False):
         finally:response['Body'].close()
     ready=get('READY').decode().strip(); report=json.loads(get('COMPLETE.json'))
     if not report.get('complete') or report['plan_sha256']!=ready: raise ValueError('dataset is not completely released')
-    previous=root/'materialization.json'
-    if previous.exists() and json.loads(previous.read_text())['plan_sha256']!=ready:
-        raise ValueError('output already belongs to a different release')
+    claim_output(root,ready)
     manifest_spec=report['manifest']
     base='s3://'+bucket+'/'+prefix+'/'
     if not manifest_spec['uri'].startswith(base): raise ValueError('manifest outside approved dataset prefix')
