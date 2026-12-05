@@ -345,3 +345,11 @@ but two completed 125-question MATH-500 shards still report 44% looping and
 archives do not contain a matching unmodified full holdout baseline, so do not
 claim a measured full-benchmark gain or regression from this comparison.
 Do not promote that candidate solely on the development screen.
+
+
+`teacher_stopping.py` now supplies the CPU-tested objective building block:
+verified stable-prefix labels, native-token stop/continue BCE, frozen-reference
+KL excluding decision boundaries, and optional verified answer/EOS CE. It does
+not yet supply an integrated data-collection/training campaign or repaired
+weights. Native Spark adapter/attention integration and held-out natural
+termination qualification remain required before promotion.
