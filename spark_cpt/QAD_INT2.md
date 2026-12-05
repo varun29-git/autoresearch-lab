@@ -179,7 +179,7 @@ Training reduces the actual assistant-token denominator across both ranks;
 unequal rank masks receive the correct global normalization.
 
 Checkpoints are synchronous and durable, with two rolling resume points and
-an explicitly named best-KL hard link. The existing **440-GiB reserve plus
+an explicitly named best-balanced hard link. The existing **440-GiB reserve plus
 4-GiB buffer** remains the default; transient space waits are bounded and
 respect the deadline. The writer never deletes a previous checkpoint before
 a new durable save. It does not remove unrelated files or lower the reserve.
@@ -233,7 +233,7 @@ external receipt. Then export the selected exact QAD state in a fresh process:
 
 ```sh
 python -m spark_cpt.qad_export \
-  --checkpoint /data/qad/run/best-kl-training-state.pt \
+  --checkpoint /data/qad/run/best-balanced-training-state.pt \
   --template /data/qad/native-template/template.gguf \
   --template-sha256 TEMPLATE_SHA_FROM_RECEIPT \
   --llama-cpp /opt/llama.cpp --output /data/qad/candidate
@@ -279,3 +279,69 @@ against an unsplit reference with unequal assistant masks. GGUF CPU tests need
 the official `gguf` package; a development environment used gguf 0.17.1.
 Native admission, full-size ROCm throughput, native inference arithmetic,
 end-task quality and target-device performance remain separate required evidence.
+
+
+## Teacher-first termination repair
+
+The dense checkpoint must be qualified before its logits supervise QAD. The
+prepared controller now requires a checksum-bound `spark_teacher_repair_admission_v1`
+receipt matching the selected teacher weights and tokenizer. It checks ordinary
+unforced decoding and held-out retention; teacher KL is not a termination test.
+The original dense checkpoint remains an immutable control. A changed teacher
+requires a new native template, source receipt and campaign admission.
+
+A code review found that the saved export defaults to greedy decoding. This can
+amplify a learned loop, but changing temperature does not repair the weights.
+Spark has distinct end-of-thought (ID 4) and end-of-answer (EOS ID 1) actions. A
+repair must preserve the final-answer and EOS path as well as ending thought.
+The current full-vocabulary QAD KL objective and default `on_policy_every=0`
+do not explicitly teach recovery on a teacher's own repetitive prefixes.
+
+The recommended first training candidate is a small, reference-regularized
+teacher stopping-policy adaptation on its own prefixes. Use both continue and
+verified stable-answer stop labels, and protect reasoning predictions elsewhere
+with a frozen reference. Keep final-answer/EOS supervision and a multilingual,
+code and instruction retention panel. Never count a number found only in hidden
+reasoning, a manually inserted closing tag, or a capped response as successful
+natural termination. Stable agreement alone is not proof of factual correctness.
+
+Relevant primary research:
+
+* [Wait, Wait, Wait...](https://arxiv.org/abs/2512.12895) studies learning errors,
+  distillation and self-reinforcing repetition; temperature is a stopgap.
+* [Settle](https://arxiv.org/abs/2609.38997) trains the native closing token with
+  stop/continue boundary labels and reference KL, deploying merged weights.
+  It is a recent preprint, not a measured Spark result. Its loss construction
+  excludes boundary positions from reference KL. Adaptation to verified labels
+  and the selected Spark runtime must be reviewed as our extension.
+* [Concise self-training](https://aclanthology.org/2025.findings-acl.1289/),
+  [released code](https://github.com/TergelMunkhbat/concise-reasoning), supplies
+  a practical shorter-correct SFT control.
+* [Weight-space programming](https://rikiyat.github.io/blog/weight-space-programming/)
+  and [Halt Vector](https://arxiv.org/abs/2608.28859),
+  [released code](https://github.com/dylanjayabahu/halt-vector), motivate a
+  cheap weight-edit challenger. Layer numbers, directions and edit strengths
+  from Qwen must not be copied into Spark without matched evidence.
+* [ShorterBetter](https://arxiv.org/abs/2504.21370),
+  [released code](https://github.com/JingyangYi/ShorterBetter), and
+  [S-GRPO](https://arxiv.org/abs/2505.07686) are later RL candidates. Prefer
+  correctness-preserving efficiency after obtaining useful natural completions.
+  [DAPO](https://arxiv.org/abs/2503.14476) documents the reward noise from treating
+  every length-truncated reasoning trace as wrong.
+
+Implementation details matter: this checkpoint's HF attention uses fused
+`q_k_v_proj` and `out_proj`, not the common Qwen `q_proj`/`v_proj` names. Its
+export wrapper hardcodes eager attention. A generic PEFT recipe or a requested
+flash-attention flag therefore does not establish efficient native training.
+Use the admitted fast Spark attention path or independently validate an adapter.
+No teacher repair weights or native GPU improvement have yet been measured.
+
+
+The recovered 2026-12-04 Spark weight-edit evidence does not establish a repaired
+teacher. The EOS-qualified capture had 11 fitting pairs and two validation
+pairs. Its selected two-layer candidate looked good on 32 development problems,
+but two completed 125-question MATH-500 shards still report 44% looping and
+42% unfinished responses in aggregate. Other shards were incomplete. These
+archives do not contain a matching unmodified full holdout baseline, so do not
+claim a measured full-benchmark gain or regression from this comparison.
+Do not promote that candidate solely on the development screen.

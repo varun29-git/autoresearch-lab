@@ -68,7 +68,7 @@ def download(s3,bucket,key,spec,target):
     finally: temporary.unlink(missing_ok=True)
 
 
-def materialize(dataset,output,*,reserve_gib=440,workers=8,metadata_only=False):
+def materialize(dataset,output,*,reserve_gib=440,workers=8,metadata_only=False,access_capsule=None):
     import boto3
     from botocore.config import Config
     if type(workers) is not int or workers < 1 or workers > 64:
@@ -80,7 +80,10 @@ def materialize(dataset,output,*,reserve_gib=440,workers=8,metadata_only=False):
     root=Path(output).resolve()
     if root.is_relative_to(Path(__file__).resolve().parents[1]): raise ValueError('data must stay outside Git')
     root.mkdir(parents=True,exist_ok=True)
-    s3=boto3.client('s3',config=Config(max_pool_connections=max(16,workers*2),read_timeout=180))
+    if access_capsule:
+        from spark_cpt.qad_access import SignedS3
+        s3=SignedS3(access_capsule)
+    else:s3=boto3.client('s3',config=Config(max_pool_connections=max(16,workers*2),read_timeout=180))
     def get(key):
         response=s3.get_object(Bucket=bucket,Key=prefix+'/'+key)
         try:return response['Body'].read()
@@ -153,5 +156,7 @@ def materialize(dataset,output,*,reserve_gib=440,workers=8,metadata_only=False):
 if __name__=='__main__':
     p=argparse.ArgumentParser(); p.add_argument('--dataset',required=True); p.add_argument('--out',required=True)
     p.add_argument('--reserve-gib',type=float,default=440); p.add_argument('--workers',type=int,default=8)
+    p.add_argument('--access-capsule')
     p.add_argument('--metadata-only',action='store_true'); a=p.parse_args()
-    print(json.dumps(materialize(a.dataset,a.out,reserve_gib=a.reserve_gib,workers=a.workers,metadata_only=a.metadata_only),indent=2))
+    print(json.dumps(materialize(a.dataset,a.out,reserve_gib=a.reserve_gib,workers=a.workers,
+        metadata_only=a.metadata_only,access_capsule=a.access_capsule),indent=2))
