@@ -31,7 +31,8 @@ def pinned_gguf(directory):
     if not Path(module.__file__).resolve().is_relative_to(package):
         raise ValueError('ambient gguf import; export in a fresh process with the pinned package')
     files = ['gguf-py/gguf/quants.py', 'gguf-py/gguf/gguf_writer.py',
-             'gguf-py/gguf/gguf_reader.py', 'ggml/src/ggml-quants.c', 'conversion/spark2_5.py']
+             'gguf-py/gguf/gguf_reader.py', 'ggml/src/ggml-quants.c', 'conversion/spark2_5.py',
+             'src/llama-vocab.cpp','src/unicode.cpp']
     return module, dict(commit=LLAMA_COMMIT, files={p: file_sha(root/p) for p in files})
 
 
@@ -72,6 +73,7 @@ def expected_metadata():
             'rope.dimension_count': 64, 'rope.dimension_count_swa': 256,
             'rope.freq_base': 5000000., 'rope.freq_base_swa': 10000.}.items()},
         'tokenizer.ggml.model': 'gpt2', 'tokenizer.ggml.bos_token_id': 0,
+        'tokenizer.ggml.pre':'spark2_5',
         'tokenizer.ggml.eos_token_id': 1, 'tokenizer.ggml.padding_token_id': 2}
 
 
@@ -118,7 +120,7 @@ def prepare_template(init, output, llama_cpp, reserve_gib=440):
     staging.mkdir()
     try:
         artifact = staging/'template.gguf'
-        command = [sys.executable, str(Path(llama_cpp).resolve()/'convert_hf_to_gguf.py'),
+        command = [sys.executable, '-m','spark_cpt.qad_convert',str(Path(llama_cpp).resolve()),
                    str(init), '--outfile', str(artifact), '--outtype', 'bf16']
         subprocess.run(command, check=True)
         if dense_identity(init) != before or file_sha(init/'tokenizer.json') != tokenizer:
@@ -127,6 +129,7 @@ def prepare_template(init, output, llama_cpp, reserve_gib=440):
         with artifact.open('rb') as stream: os.fsync(stream.fileno())
         atomic_json(staging/'template.json', dict(template_sha256=file_sha(artifact),
             dense_files=before, tokenizer_sha256=tokenizer, llama_commit=source['commit'],
+            converter_adapter_sha256=file_sha(Path(__file__).with_name('qad_convert.py')),
             source=source, converter_argv=command, quality_qualified=False))
         os.rename(staging, output)
         fd = os.open(output.parent, os.O_RDONLY)

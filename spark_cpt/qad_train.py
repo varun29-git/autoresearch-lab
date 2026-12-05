@@ -113,6 +113,8 @@ def configuration(path):
 def source_identity():
     root = Path(__file__).resolve().parents[1]
     names = ['spark_cpt/qad_train.py', 'spark_cpt/qad_int2.py', 'spark_cpt/qad_data.py',
+             'spark_cpt/qad_validation.py',
+             'spark_cpt/qad_convert.py',
              'spark_cpt/qad_export.py', 'spark_cpt/train.py',
              'spark_cpt/data.py', 'spark_cpt/opd_checkpoint.py', 'spark_cpt/qat.py',
              'spark_cpt/qad_native.py', 'spark_cpt/qad_onpolicy.py', 'spark_cpt/rollout.py',
@@ -237,7 +239,10 @@ def main(argv=None):
     parser.add_argument('--config', required=True)
     parser.add_argument('--qualify-only', action='store_true')
     parser.add_argument('--resume', action='store_true')
+    parser.add_argument('--until-targets',type=int,help='Pause at a cumulative target boundary without changing the resume contract')
     args = parser.parse_args(argv); config = configuration(args.config)
+    if args.until_targets is not None and args.until_targets<=0:raise ValueError('positive phase target required')
+    target_limit=min(config['total_target_tokens'],args.until_targets or config['total_target_tokens'])
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if not torch.cuda.is_available(): raise RuntimeError('native GPU admission is required; CPU is for tests only')
     if time.time() >= config['deadline_epoch']: raise ValueError('QAD deadline already passed')
@@ -273,7 +278,7 @@ def main(argv=None):
         return QADPackedData(spec['receipts'], spec['root'], seed=str(config['seed']),
             block_sequences=config['block_sequences'], microbatch=config['microbatch'],
             rank=rank, world_size=world, tokenizer_sha256=config['tokenizer_sha256'],
-            source_map=config['source_to_bucket'])
+            source_map=config['source_to_bucket'],artifact_roots=spec.get('artifact_roots'))
     data, validation = load_data(config['train']), load_data(config['validation'])
     admission_spec = config.get('data_admission', {})
     if not admission_spec or file_sha(admission_spec['path']) != admission_spec['sha256']:
@@ -284,6 +289,12 @@ def main(argv=None):
             or data_receipt['validation']['data_identity'] != validation.identity
             or data_receipt['source_to_bucket'] != config['source_to_bucket']):
         raise ValueError('QAD data differs from its admitted catalog')
+    validation_spec=config.get('validation_plan',{})
+    if not validation_spec or file_sha(validation_spec['path'])!=validation_spec['sha256']:
+        raise ValueError('rebuild CPU admission with the complete validation-cell plan')
+    validation_plan=json.loads(Path(validation_spec['path']).read_text())
+    if validation_plan['data_identity']!=validation.identity:
+        raise ValueError('held-out validation plan differs from the admitted dataset')
     sequences = config['global_slots']//data.length
     accumulation = sequences//(world*config['microbatch'])
     if accumulation < 1 or accumulation*world*config['microbatch']*data.length != config['global_slots']:
@@ -313,6 +324,7 @@ def main(argv=None):
     quantization = apply_int2(model)
     opt = optimizer(model, config['lr'], config['range_lr_multiplier'])
     contract = dict(schema='spark_int2_qad_contract_v1', config=config, teacher=dense_files,
+        cursor_unit='global_microsteps',
         sources=source_identity(), quantization=quantization, data_identity=data.identity,
         validation_identity=validation.identity, tokenizer_sha256=config['tokenizer_sha256'],
         torch_version=torch.__version__, hip=torch.version.hip, world=world, recipe=recipe)
@@ -349,36 +361,49 @@ def main(argv=None):
                 torch.from_numpy(batch['targets']).to(device).ne(-100),
                 DocumentLayout.from_cpu(batch['positions'], batch['segment_ids']).to(device))
     def evaluate():
-        model.eval(); total = torch.zeros(2, device=device, dtype=torch.float64)
-        batches, _, _ = validation.update(0, config['eval_microbatches'])
+        from spark_cpt.qad_validation import CELLS,load_row,summarize
+        model.eval(); total = torch.zeros((len(CELLS),2), device=device, dtype=torch.float64)
         with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16):
-            for batch in batches:
+            for entry in validation_plan['rows'][rank::world]:
+                batch=load_row(validation,entry,config['source_to_bucket'])
                 x, mask, layout = operands(batch)
                 hs, ht = student_hidden(x, layout), teacher_hidden(x, layout)
-                total[0] += forward_kl_sum(hs, ht, model.tok_embeddings.weight,
-                    teacher.tok_embeddings.weight, mask, config['head_chunk']).detach().double()
-                total[1] += mask.sum()
+                groups=torch.from_numpy(batch['groups']).to(device)
+                for group in np.unique(batch['groups']):
+                    if group<0:continue
+                    selected=mask & groups.eq(int(group))
+                    total[group,0] += forward_kl_sum(hs, ht, model.tok_embeddings.weight,
+                        teacher.tok_embeddings.weight, selected, config['head_chunk']).detach().double()
+                    total[group,1] += selected.sum()
         dist.all_reduce(total)
-        if total[1] <= 0: raise RuntimeError('empty validation assistant mask')
-        value = float(total[0]/total[1]); model.train()
-        if not math.isfinite(value): raise RuntimeError('nonfinite held-out teacher KL')
-        log(dict(event='validation', step=run.state['step'], teacher_kl=value, targets=int(total[1]),
-                 end_task_quality_qualified=False))
-        return value
-    maximum = min(config['max_updates'], data.total_sequences//sequences)
+        values=total.cpu().numpy()
+        result=summarize(values[:,0].tolist(),values[:,1].tolist(),run.state.get('validation_baseline'))
+        run.state.setdefault('validation_baseline',result['baseline']);model.train()
+        log(dict(event='validation',step=run.state['step'],**{k:v for k,v in result.items() if k!='baseline'}))
+        return result
+    maximum = min(config['max_updates'], math.ceil(data.micro_steps()/accumulation))
     if args.qualify_only: maximum = min(maximum, run.state['step']+2)
     started = time.monotonic()
     initial_tokens = run.state['tokens']
     recovery_sampler = None
     log(dict(event='start', step=run.state['step'], world=world, format=FORMAT, qualification=args.qualify_only))
-    evaluate()
-    while run.state['step'] < maximum and run.state['tokens'] < config['total_target_tokens']:
+    initial_validation=evaluate()
+    last_validation_step=run.state['step']
+    if run.state.get('best_metric') is None:
+        run.state['best_metric']=[initial_validation['worst_relative_kl'],initial_validation['teacher_kl']]
+        run.state['best_kl']=initial_validation['teacher_kl']
+        initial_path=save_boundary(run,contract,config,log)
+        if rank==0:link_best_checkpoint(initial_path,out/'best-balanced-training-state.pt',lock_path=out.parent/'.checkpoint.lock')
+    while run.state['step'] < maximum and run.state['tokens'] < target_limit:
         halt = torch.tensor(int(bool(stopped) or (out/'STOP').exists()
             or time.time() >= config['deadline_epoch']-180), device=device)
         dist.all_reduce(halt, op=dist.ReduceOp.MAX)
         if halt.item(): break
         begin = time.monotonic()
-        batches, counts, languages = data.update(run.state['cursor']*accumulation, accumulation)
+        remaining=data.micro_steps()-run.state['cursor']
+        if remaining<=0:break
+        actual_accumulation=min(accumulation,remaining)
+        batches, counts, languages = data.update(run.state['cursor'], actual_accumulation)
         on_policy = (config['on_policy_every'] > 0 and run.state['step'] >= config['on_policy_start_update']
                      and (run.state['step']+1) % config['on_policy_every'] == 0)
         if on_policy:
@@ -420,7 +445,7 @@ def main(argv=None):
             raise RuntimeError('invalid teacher KL; stopping before optimizer step')
         norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True, foreach=True)
         opt.step(); project_ranges(model); model.clear_fp8_weight_cache(); torch.cuda.synchronize()
-        run.state['step'] += 1; run.state['cursor'] += 1
+        run.state['step'] += 1; run.state['cursor'] += actual_accumulation
         run.state['tokens'] += targets; run.state['content_tokens'] += content
         for (kind, cell), count in zip(inventory, actual):
             field = run.state['targets_by_'+kind]
@@ -438,14 +463,22 @@ def main(argv=None):
             peak_gpu_gib=torch.cuda.max_memory_allocated()/2**30))
         improved = False
         if run.state['step'] % config['eval_every'] == 0 or run.state['step'] == maximum:
-            score = evaluate(); previous = run.state['best_kl']
-            improved = previous is None or score < previous
-            if improved: run.state['best_kl'] = score
+            score = evaluate(); metric=[score['worst_relative_kl'],score['teacher_kl']]
+            last_validation_step=run.state['step']
+            improved = metric < run.state['best_metric']
+            if improved:run.state['best_metric']=metric;run.state['best_kl']=score['teacher_kl']
         if improved or run.state['step'] % config['checkpoint_every'] == 0 or run.state['step'] == maximum:
             path = save_boundary(run, contract, config, log)
             if improved and rank == 0:
-                link_best_checkpoint(path, out/'best-kl-training-state.pt', lock_path=out.parent/'.checkpoint.lock')
-    save_boundary(run, contract, config, log)
+                link_best_checkpoint(path, out/'best-balanced-training-state.pt', lock_path=out.parent/'.checkpoint.lock')
+    final_improved=False
+    if last_validation_step!=run.state['step']:
+        score=evaluate();metric=[score['worst_relative_kl'],score['teacher_kl']]
+        if metric<run.state['best_metric']:
+            run.state['best_metric']=metric;run.state['best_kl']=score['teacher_kl'];final_improved=True
+    final_path=save_boundary(run, contract, config, log)
+    if final_improved and rank==0:
+        link_best_checkpoint(final_path,out/'best-balanced-training-state.pt',lock_path=out.parent/'.checkpoint.lock')
     if args.qualify_only:
         projections = native_reconstruction_check(model)
         rollout = rollout_probe(model, build, config, data.length)

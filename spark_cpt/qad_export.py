@@ -119,6 +119,8 @@ def export(checkpoint, template, template_sha256, llama_cpp, output, reserve_gib
             or template_receipt['tokenizer_sha256'] != contract['tokenizer_sha256']
             or template_receipt['llama_commit'] != source['commit']):
         raise ValueError('template teacher/tokenizer/toolchain differs from training')
+    if template_receipt.get('converter_adapter_sha256')!=file_sha(Path(__file__).with_name('qad_convert.py')):
+        raise ValueError('template conversion adapter differs from the admitted source')
     algorithm = 'spark_cpt/qad_int2.py'
     if contract['sources'][algorithm] != file_sha(Path(__file__).with_name('qad_int2.py')):
         raise ValueError('checkpoint quantizer source differs from the exporter')

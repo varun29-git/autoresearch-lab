@@ -10,6 +10,8 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import shutil
+import tempfile
 
 import numpy as np
 
@@ -128,12 +130,25 @@ def prepare(config_path, output):
     if root.is_relative_to(Path(__file__).resolve().parents[1]):
         raise ValueError('preparation artifacts must stay outside Git')
     if root.exists(): raise ValueError('immutable preparation output already exists')
+    temporary=tempfile.TemporaryDirectory(prefix='spark-qad-validation-')
+    merged=None
+    supplements=config['validation'].get('supplements',[])
+    if supplements:
+        merged=Path(temporary.name)/'receipts';merged.mkdir()
+        specifications=[config['validation'],*supplements]
+        roots=dict(config['validation'].get('artifact_roots',{}))
+        for i,spec in enumerate(specifications):
+            for path in sorted(Path(spec['receipts']).glob('*.json')):
+                shutil.copyfile(path,merged/f'{i:03d}-{path.name}')
+            if i:roots[spec['uri_prefix']]=spec['root']
+        config['validation']['receipts']=str(merged)
+        config['validation']['artifact_roots']=roots
     datasets = {}
     for split in ('train', 'validation'):
         spec = config[split]
         datasets[split] = SparkPackedData(spec['receipts'], spec['root'], seed=str(config['seed']),
             block_sequences=config['block_sequences'], microbatch=config['microbatch'],
-            rank=0, world_size=2, tokenizer_sha256=config['tokenizer_sha256'])
+            rank=0, world_size=2, tokenizer_sha256=config['tokenizer_sha256'],artifact_roots=spec.get('artifact_roots'))
     train, train_families = audit(datasets['train'], mapping)
     heldout, heldout_families = audit(datasets['validation'], mapping)
     if set(train['maximum_prefix_tokens']) != {b+'/'+m for b in BUCKETS for m in MODES}:
@@ -159,6 +174,14 @@ def prepare(config_path, output):
     if any(s['exclusions_sha256'] == empty for d in datasets.values() for s in d.shards):
         raise ValueError('missing upstream benchmark-exclusion identity; rebuild/admit the source pack')
     root.mkdir(parents=True)
+    if merged is not None:
+        destination=root/'validation-receipts';shutil.copytree(merged,destination)
+        config['validation']['receipts']=str(destination)
+        config['validation'].pop('supplements',None)
+    from spark_cpt.qad_validation import make_plan
+    validation_plan=root/'validation-plan.json'
+    atomic_json(validation_plan,make_plan(datasets['validation'],mapping))
+    config['validation_plan']=dict(path=str(validation_plan),sha256=file_sha(validation_plan))
     receipt = root/'data-admission.json'
     atomic_json(receipt, dict(schema='spark_int2_qad_data_v1', admitted=True, train=train,
         validation=heldout, source_to_bucket=mapping, requested_bucket_shares=shares, exact_family_overlap=False,
@@ -169,6 +192,7 @@ def prepare(config_path, output):
     atomic_json(root/'preparation.json', dict(prepared=True, launched=False,
         native_gpu_qualified=False, quality_qualified=False, source_sha256=source_identity(),
         dense_teacher_files=dense_identity(config['init']), config_path=str(root/'config.json')))
+    temporary.cleanup()
     return root/'config.json'
 
 

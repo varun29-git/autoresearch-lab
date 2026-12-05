@@ -78,10 +78,11 @@ def decode(row, descriptor, *, mask_continuation=True):
 
 class SparkPackedData:
     def __init__(self, receipts, root, *, seed, block_sequences, microbatch, rank=0, world_size=1,
-                 tokenizer_sha256, mask_continuation=True, max_open=512, teacher_sources=()):
+                 tokenizer_sha256, mask_continuation=True, max_open=512, teacher_sources=(),artifact_roots=None):
         from production.packed_mixture import PackedMixture
         self.root = Path(root); self.microbatch, self.rank, self.world = microbatch, rank, world_size
         self.mask_continuation = mask_continuation; self.teacher_sources = frozenset(teacher_sources)
+        self.artifact_roots=dict(artifact_roots or {})
         paths = sorted(Path(receipts).glob("*.json"))
         if not paths: raise ValueError("no shard receipts")
         self.shards = [json.loads(path.read_text()) for path in paths]
@@ -115,6 +116,9 @@ class SparkPackedData:
         self.open = OrderedDict(); self.max_open = max_open
 
     def local(self, spec):
+        for prefix in sorted(self.artifact_roots,key=len,reverse=True):
+            if spec['uri'].startswith(prefix.rstrip('/')+'/'):
+                return local_path(self.artifact_roots[prefix],spec)
         return local_path(self.root, spec)
 
     def verify_files(self, cache=None):
