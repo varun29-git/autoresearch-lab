@@ -1,7 +1,8 @@
 """Build a bounded CPU-only QAD dataset from tokenizer-aligned curated pools.
 
 The first half is native-visible Indic replay from the selected SFT catalog.
-The English half excludes English parent keys in that catalog and never loops.
+The English half excludes known parents, except optional code responses checked
+against the old exact-response catalog; it never loops the same response.
 Whole-conversation packing and label decoding reuse the existing Spark path.
 No VM, model inference, training, or translation service is launched or stopped.
 """
@@ -26,10 +27,11 @@ import numpy as np
 import orjson
 
 from spark_cpt.data import file_sha
-from spark_cpt.qad_shard import LANGS, ExactBudget, native_spans, original_family, pack_batch, target_count
+from spark_cpt.qad_shard import LANGS, ExactBudget, native_spans, original_family, pack_batch, target_count,view_digest
 from spark_cpt.target_language import SCRIPT_OF, answer_consistent, script_counts
 
 ROLE=re.compile(r'<\|(System|User|Tool|Bot)\|>')
+ROW_ID=re.compile(br'^\s*\{\s*"id"\s*:\s*"([^"\\]+)"')
 END='<｜end▁of▁sentence｜>'
 BOS='<｜start▁of▁sentence｜>'
 
@@ -115,12 +117,17 @@ class Store:
                 if attempt==4: raise
                 time.sleep(2**attempt)
 
-    def lines(self,item):
+    def lines(self,item,*,excluded_families=(),dropped=None):
         """Pinned streaming input. A partial body failure aborts the cell safely."""
         response=self.s3.get_object(Bucket=self.bucket,Key=item['key'],IfMatch='"'+item['etag'].strip('"')+'"')
         try:
             for line in response['Body'].iter_lines(chunk_size=8<<20):
-                if line: yield orjson.loads(line)
+                if not line: continue
+                match=ROW_ID.match(line[:512])
+                if match and original_family(match[1].decode()) in excluded_families:
+                    if dropped is not None: dropped['old_selected_english_parent']+=1
+                    continue
+                yield orjson.loads(line)
         finally: response['Body'].close()
 
     def publish(self,path,relative,*,mutable=False):
@@ -171,6 +178,8 @@ class Cell:
         if split=='train':
             n=target_count(row); self.selected['targets']+=n; self.selected['views']+=1
             self.sources[row['source']]+=n; self.modes[row['mode']]+=n
+            if row['lang']=='en':
+                self.selected['known_parent_new_response_targets' if row.get('provenance',{}).get('parent_seen_in_catalog') else 'new_parent_key_targets']+=n
             self.originals.add(row['original_id']); self.families.add(row['family'])
         else:
             self.validation_targets+=target_count(row); self.holdout_modes.add(row['mode'])
@@ -288,6 +297,13 @@ def build(config):
     store=Store(config); root=Path(config['work'])
     with gzip.open(root/'old-receipts.json.gz','rt') as handle: old=json.load(handle)
     with gzip.open(root/'old-english-families.txt.gz','rt') as handle: old_english={line.strip() for line in handle}
+    old_views=set()
+    if config.get('old_english_views'):
+        path=Path(config['old_english_views'])
+        if file_sha(path)!=config['old_english_views_sha256']: raise ValueError('response exclusion catalog differs')
+        data=path.read_bytes()
+        if len(data)%16: raise ValueError('response exclusion geometry differs')
+        old_views={data[i:i+16] for i in range(0,len(data),16)}
     heldout=[orjson.loads(line)['text'] for line in Path(config['holdout_texts']).read_bytes().split(b'\n') if line.strip()]
     blocked_exact={normalized(t) for t in heldout}; blocked_grams={g for t in heldout for g in fingerprints(t)}
     if len(blocked_exact)<10000: raise ValueError('benchmark exclusion inventory is incomplete')
@@ -341,7 +357,8 @@ def build(config):
         cell=Cell(config,store,'en_'+bucket,bucket,'en',targets)
         from spark_cpt.sft_render import Renderer
         renderer=Renderer(config['template'],config['tokenizer'],config['sequence_length'])
-        sources=set(config['english_sources'][bucket]); seen=Counter(); seen_views=set()
+        sources=set(config['english_sources'][bucket]); seen=Counter(); seen_views=set(); seen_digests=set()
+        allow_new_response=bucket=='code' and bool(old_views)
         files=[f for f in english_files if f['key'].rsplit('/',1)[-1].split('-')[0] in sources]
         files.sort(key=lambda f:hashlib.sha256((config['seed']+f['key']).encode()).digest())
         def candidates():
@@ -349,18 +366,23 @@ def build(config):
                 from spark_cpt.qad_public_math import rows
                 yield from rows(config)
             for item in files:
-                for row in store.lines(item):
+                for row in store.lines(item,excluded_families=() if allow_new_response else old_english,dropped=cell.dropped):
                     yield dict(row,provenance=dict(source_key=item['key'],source_etag=item['etag']))
             if bucket=='math' and config.get('public_math'):
                 from spark_cpt.qad_public_math import rows
                 yield from rows(config,variant=1)
         for row in candidates():
                 family=row.get('family') or original_family(row['id'])
-                if family in old_english: cell.dropped['old_selected_english_parent']+=1; continue
-                limit=2 if row['source']=='en_openr1_verified' else 1
+                parent_seen=family in old_english
+                if parent_seen and not allow_new_response: cell.dropped['old_selected_english_parent']+=1; continue
+                digest=view_digest(family,row['ids'],row['loss_spans'])
+                if allow_new_response and digest in old_views:
+                    cell.dropped['old_exact_english_response']+=1; continue
+                limit=2 if row['source']=='en_openr1_verified' else config.get('max_code_views_per_family',1) if bucket=='code' else 1
                 if seen[family]>=limit or row['id'] in seen_views:
                     cell.dropped['duplicate_english_parent_or_view']+=1; continue
-                if (bucket in ('science','agents_and_instructions') and row['mode']!='off'
+                original=row
+                if (bucket in ('science','agents_and_instructions','code') and row['mode']!='off'
                         and int(hashlib.sha256(family.encode()).hexdigest()[:8],16)%10==0):
                     messages=direct_messages(tokenizer.decode(row['ids'],skip_special_tokens=False),row['mode'])
                     if messages:
@@ -369,18 +391,30 @@ def build(config):
                             provenance=dict(row.get('provenance',{}),derived_from_view=row['id'],
                                 variant='stock_off_template_without_explicit_thought')
                             row=dict(row,**rendered); row['id']+='/off'; row['provenance']=provenance
+                digest=view_digest(family,row['ids'],row['loss_spans'])
+                if allow_new_response and digest in old_views:
+                    row=original; digest=view_digest(family,row['ids'],row['loss_spans'])
+                    cell.dropped['duplicate_off_variant_reverted']+=1
+                if digest in seen_digests: cell.dropped['duplicate_response_within_release']+=1; continue
                 row=dict(row,original_id=row['id'],family=family,bucket=bucket,replay=False,exposure=1,
                          loss_kind='assistant',provenance=dict(row.get('provenance',{}),
-                         original_english_catalog_parent_absent=True,later_opd_overlap_verified=False))
+                         original_english_catalog_parent_absent=not parent_seen,parent_seen_in_catalog=parent_seen,
+                         exact_old_catalog_response_absent=allow_new_response,later_opd_overlap_verified=False))
                 row,reason=clean(row,tokenizer,config,blocked_exact,blocked_grams,short_matcher=short_matcher)
                 if reason: cell.dropped[reason]+=1; continue
-                seen[family]+=1; seen_views.add(row['id']); cell.offer(row)
+                seen[family]+=1; seen_views.add(row['id']); seen_digests.add(digest); cell.offer(row)
                 if not cell.selector.remaining: return cell.finish()
         return cell.finish()
     jobs=[]
     shares=config['budgets']; indi=shares['indic_retention']; quotient,remainder=divmod(indi,len(LANGS))
     for i,lang in enumerate(LANGS): jobs.append((native_job,(lang,quotient+(i<remainder))))
     jobs.extend((english_job,(b,n)) for b,n in shares.items() if b!='indic_retention')
+    names=[l+'_indic' for l in LANGS]+['en_'+b for b in shares if b!='indic_retention']
+    if config.get('only_cells'):
+        requested=set(config['only_cells'])
+        if not requested or requested-set(names): raise ValueError('unknown requested data cells')
+        pairs=[(n,j) for n,j in zip(names,jobs) if n in requested]
+        names=[n for n,_ in pairs]; jobs=[j for _,j in pairs]
     results=[]
     if config.get('execution','threads')=='fork':
         # The worker is Linux. Fork keeps large immutable exclusion catalogs
@@ -395,13 +429,21 @@ def build(config):
         for process in processes: process.join()
         if any(p.exitcode for p in processes):
             raise RuntimeError('one or more data cells are incomplete; no READY marker published')
-        for name in [l+'_indic' for l in LANGS]+['en_'+b for b in shares if b!='indic_retention']:
+        for name in names:
             results.append(json.loads((root/'cells'/name/'COMPLETE.json').read_text()))
     else:
         with ThreadPoolExecutor(max_workers=config.get('workers',8)) as pool:
             futures=[pool.submit(function,*args) for function,args in jobs]
             for future in futures: results.append(future.result())
     total=sum(r['selected']['targets'] for r in results)
+    if config.get('only_cells'):
+        if any(set(r['mode_targets'])!={'off','low','high'} for r in results):
+            raise ValueError('a corrected cell lacks off/low/high coverage')
+        report=dict(schema='spark_qad_cell_set_v1',complete=True,partial_dataset=True,scored_targets=total,
+                    cells=results,plan_sha256=config['plan_sha256'],tokenizer_sha256=config['tokenizer_sha256'],
+                    exclusions_sha256=config['exclusions_sha256'],sequence_length=config['sequence_length'])
+        p=root/'CELL_SET_COMPLETE.json'; p.write_text(json.dumps(report,indent=2)+'\n')
+        store.publish(p,'CELL_SET_COMPLETE.json'); return report
     if total!=sum(shares.values()) or sum(r['selected']['targets'] for r in results if r['bucket']=='indic_retention')*2!=total:
         raise ValueError('final five-billion target budget or native replay share differs')
     if any(set(r['mode_targets'])!={'off','low','high'} for r in results):

@@ -9,7 +9,7 @@ import time
 
 import orjson
 
-from spark_cpt.qad_shard import original_family
+from spark_cpt.qad_shard import original_family,view_digest
 
 
 def build(config):
@@ -68,6 +68,52 @@ def build(config):
     print(json.dumps(result),flush=True)
 
 
+def build_views(config):
+    """Bind known English responses to actual checksum-verified token payloads."""
+    import boto3
+    import numpy as np
+    from botocore.config import Config
+    root=Path(config['work'])
+    with gzip.open(root/'old-receipts.json.gz','rt') as handle: entries=json.load(handle)
+    entries=[e for e in entries if e['receipt']['leaf'].split('/')[0]=='en']
+    s3=boto3.Session().client('s3',region_name=config['region'],config=Config(max_pool_connections=24,read_timeout=180))
+    def checked(key,spec):
+        response=s3.get_object(Bucket=config['bucket'],Key=key)
+        try: data=response['Body'].read()
+        finally: response['Body'].close()
+        if len(data)!=spec['bytes'] or hashlib.sha256(data).hexdigest()!=spec['sha256']:
+            raise ValueError('response catalog input checksum differs: '+key)
+        return data
+    def scan(entry):
+        receipt=entry['receipt']; key=entry['index_key']
+        metadata=checked(key,receipt['index'])
+        payload_key=key.rsplit('/',1)[0]+'/'+receipt['payload']['uri'].rsplit('/',1)[-1]
+        raw=checked(payload_key,receipt['payload'])
+        payload=np.frombuffer(raw,dtype='<u2').reshape(-1,receipt['sequence_length'])
+        found=set(); views=0
+        for number,line in enumerate(metadata.splitlines()):
+            for segment in orjson.loads(line)['segments']:
+                doc=segment['document']
+                if doc['lang']!='en': raise ValueError('mixed-language source shard')
+                ids=payload[number,segment['start']:segment['end']]
+                found.add(view_digest(original_family(doc['id']),ids,segment['loss_spans'])); views+=1
+        return found,views
+    found=set(); count=0
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for i,(part,views) in enumerate(pool.map(scan,entries),1):
+            found.update(part); count+=views
+            if i%25==0: print(json.dumps(dict(event='response_catalog',receipts=i,total=len(entries),unique_views=len(found))),flush=True)
+    path=root/'old-english-views.sha128'
+    with path.open('wb') as handle:
+        for digest in sorted(found): handle.write(digest)
+    report=dict(complete=True,old_english_views=count,unique_response_keys=len(found),bytes=path.stat().st_size,
+                sha256=hashlib.sha256(path.read_bytes()).hexdigest(),payload_checksums_verified=True,
+                key='BLAKE2b-128 of original English user-turn family key and exact scored uint16 token spans',
+                limitation='Original selected catalog only; later OPD and semantic equivalence are not covered')
+    (root/'old-english-views-receipt.json').write_text(json.dumps(report,indent=2)+'\n')
+    print(json.dumps(report),flush=True)
+
+
 if __name__=='__main__':
-    p=argparse.ArgumentParser(); p.add_argument('--config',required=True)
-    build(json.loads(Path(p.parse_args().config).read_text()))
+    p=argparse.ArgumentParser(); p.add_argument('--config',required=True); p.add_argument('--views',action='store_true')
+    args=p.parse_args(); (build_views if args.views else build)(json.loads(Path(args.config).read_text()))

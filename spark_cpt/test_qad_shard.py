@@ -5,7 +5,7 @@ import pytest
 
 from spark_cpt.data import SparkPackedData
 from spark_cpt.qad_data import requested_shares
-from spark_cpt.qad_shard import ExactBudget, native_spans, original_family, pack_batch, target_count
+from spark_cpt.qad_shard import ExactBudget, native_spans, original_family, pack_batch, target_count,view_digest
 
 
 def row(name, n, *, language='hi'):
@@ -44,6 +44,12 @@ def test_tail_subset_can_skip_an_unsuitable_full_answer():
 def test_family_unifies_source_files_and_alternative_traces():
     assert original_family('en_math2low-abcdef0123456789-7-12')==original_family('en_math2high-abcdef0123456789-2-18')
     assert original_family('native-123')!='english-user-turns/123'
+
+
+def test_response_identity_ignores_source_but_preserves_problem_and_solution():
+    assert view_digest('same-question',[0,10,20,1],[[2,4]])==view_digest('same-question',np.array([0,99,20,1],dtype='<u2'),[[2,4]])
+    assert view_digest('same-question',[0,10,20,1],[[2,4]])!=view_digest('same-question',[0,10,21,1],[[2,4]])
+    assert view_digest('other-question',[0,10,20,1],[[2,4]])!=view_digest('same-question',[0,10,20,1],[[2,4]])
 
 
 def test_actual_reader_preserves_masks_provenance_and_counts(tmp_path):

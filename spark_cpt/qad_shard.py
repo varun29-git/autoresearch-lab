@@ -30,6 +30,15 @@ def target_count(row):
     return sum(hi-lo for lo, hi in row['loss_spans'])
 
 
+def view_digest(family, ids, spans):
+    """Response identity conditioned on canonical user turns, independent of source."""
+    digest=hashlib.blake2b(digest_size=16)
+    digest.update(family.encode()+b'\0')
+    tokens=np.asarray(ids,dtype='<u2')
+    for lo,hi in spans: digest.update(tokens[lo:hi].tobytes())
+    return digest.digest()
+
+
 def native_spans(ids, spans, think_close):
     """Keep visible answer spans; English thought remains in the input context."""
     out=[]
