@@ -279,7 +279,7 @@ def controller(root,wait_seconds=21600):
         if time.monotonic()>deadline:raise TimeoutError('CPU merge preparation did not complete')
         time.sleep(10)
     devices=wait_allocation(root,wait_seconds)
-    write(root/'GPU-STARTED.json',dict(existing_allocation=True,devices=devices,cloud_vm_started=False,
+    write(root/'GPU-STARTED.json',dict(existing_allocation=True,devices=devices,cloud_vm_started_by_controller=False,
         prior_queues_finished=True,screen_wall_budget_seconds=7200,confirm_wall_budget_seconds=7200))
     reports=run_children(root,ARMS,'screen',devices,7200)
     indexed={r['arm']:r for r in reports};baseline=indexed['baseline']['groups']['all']
@@ -289,7 +289,7 @@ def controller(root,wait_seconds=21600):
         and r['groups']['all']['natural_completion']>=baseline['natural_completion']]
     selection=candidates[0]['arm'] if candidates else None
     write(root/'SCREEN.json',dict(complete=True,reports=indexed,candidate_to_expand=selection,
-        quality_qualified=False,teacher_replaced=False,cloud_vm_started=False))
+        quality_qualified=False,teacher_replaced=False,cloud_vm_started_by_controller=False))
     if selection and (root/'confirm-tasks.jsonl').exists():
         confirm=run_children(root,('baseline',selection),'confirm',devices[:2],7200)
         write(root/'CONFIRM.json',dict(complete=True,reports={r['arm']:r for r in confirm},
