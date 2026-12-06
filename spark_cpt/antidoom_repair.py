@@ -43,6 +43,19 @@ def fingerprint(text):
     return hashlib.sha256(' '.join(text.split()).encode()).hexdigest()
 
 
+def task_fingerprint(text):
+    text=' '.join(text.casefold().split()).removeprefix('question: ')
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def exclude_prompts(rows,path):
+    manifest=json.loads(Path(path).read_text())
+    if manifest.get('normalization')!='casefold-whitespace-question-prefix-v1':
+        raise ValueError('unknown prompt exclusion normalization')
+    blocked=set(manifest['fingerprints'])
+    return [r for r in rows if task_fingerprint(r['source_prompt']) not in blocked]
+
+
 def alternatives(logprobs, rejected, *, temperature=1.0, min_p=.01, limit=20):
     """Conditional probabilities: remove the loser BEFORE stable exponentiation."""
     if temperature <= 0: raise ValueError('alternative temperature must be positive')
@@ -274,7 +287,10 @@ def dataset(rows, tok, max_examples, max_length):
     rows=loops+closes[:len(loops)//4]
     if len(rows) < 64: raise ValueError('too few valid unique training pairs')
     pool_count=len(rows)
-    keep = min(max_examples, int(len(rows)*.65))
+    # Prompt-level holdout is already reserved during collection. Let the
+    # upstream source/token frequency regularizers select from the entire
+    # remaining pool rather than discarding an arbitrary additional 35%.
+    keep = min(max_examples, len(rows))
     rows = sample_rows(rows, max_train_examples=keep, rejected_strength=.3, min_chosen_tokens=1,
                        seed=3407, source_balance_mode='sqrt')
     examples = [dict(prompt_ids=r['context_token_ids'], rejected_token_id=r['rejected_token_id'],
@@ -317,6 +333,10 @@ def train(args):
     from transformers import TrainingArguments
     from antidoom.reference_ftpo_trainer import ThresholdStop
     rows=load_rows(args.data)
+    exclusion=Path(args.exclusion_hashes) if args.exclusion_hashes else Path(args.data).with_suffix('.exclude.json')
+    excluded=0
+    if exclusion.exists():
+        count=len(rows);rows=exclude_prompts(rows,exclusion);excluded=count-len(rows)
     if sha(Path(args.model)/'model.safetensors')!=BASE_SHA:raise ValueError('wrong base weights')
     if any(r.get('base_sha256')!=BASE_SHA for r in rows): raise ValueError('pair/model identity mismatch')
     model,tok,_=model_and_tokenizer(args.model)
@@ -337,6 +357,7 @@ def train(args):
     if trainer.is_world_process_zero():
         write(Path(args.output)/'TRAINING.json',dict(**info,world_size=world,effective_batch=world*accumulation,
             base_sha256=BASE_SHA,data_sha256=sha(args.data),learning_rate=args.lr,early_stopping_chosen_win=args.stop_win,
+            exclusion_sha256=sha(exclusion) if exclusion.exists() else None,excluded_prompt_rows=excluded,
             head_untied=True,last_logits_only=True,prompt_truncation=False,gradient_checkpointing=True))
     trainer.train(); trainer.accelerator.wait_for_everyone()
     if trainer.is_world_process_zero():
@@ -409,6 +430,7 @@ def main():
     t.add_argument('--model-sha256',required=True)
     t.add_argument('--examples',type=int,default=12000);t.add_argument('--length',type=int,default=32768)
     t.add_argument('--lr',type=float,default=1.5e-5);t.add_argument('--stop-win',type=float,default=.35)
+    t.add_argument('--exclusion-hashes',help='Optional prompt-only hash manifest; defaults to a .exclude.json companion of the data file')
     e=sp.add_parser('export');e.add_argument('--model',required=True);e.add_argument('--model-sha256',required=True);e.add_argument('--output',required=True)
     a=p.parse_args();global BASE_SHA;BASE_SHA=a.model_sha256;globals()[a.command](a)
 

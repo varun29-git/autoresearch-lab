@@ -116,7 +116,8 @@ def numeric_answer(text):
 def gold_lookup():
     from datasets import load_dataset
     rows=load_dataset('openai/gsm8k','main',split='train')
-    return {fingerprint(r['question']):numeric_answer(r['answer'].split('####')[-1]) for r in rows}
+    return {fingerprint(prefix+r['question']):numeric_answer(r['answer'].split('####')[-1])
+            for r in rows for prefix in ['', 'Question: ']}
 
 
 def verified_closures(llm,tok,states,golds):
@@ -196,7 +197,9 @@ def mine(args):
         batch=[]
         if args.input:
             suffix='\n\nThink through the problem step by step, then respond with your final answer as "Answer: <your answer>".'
-            for row in read_complete(args.input):
+            # Prioritize training-GSM failures so answer-verified closure
+            # labels are available early, before harder ungraded tasks.
+            for row in sorted(read_complete(args.input),key=lambda r:'gsm' not in str(r.get('source_task','')).lower()):
                 if row.get('finish_reason')!='length' or row.get('status')!='no_loop':continue
                 users=[m['content'] for m in row.get('messages',[]) if m.get('role')=='user']
                 if not users:continue

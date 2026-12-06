@@ -1,5 +1,5 @@
 import unittest
-from spark_cpt.antidoom_repair import alternatives,partition,valid_pair,unique_pairs,distinct_alternatives
+from spark_cpt.antidoom_repair import alternatives,partition,valid_pair,unique_pairs,distinct_alternatives,task_fingerprint
 
 
 class AntiDoomTests(unittest.TestCase):
@@ -18,6 +18,7 @@ class AntiDoomTests(unittest.TestCase):
         row=dict(context_token_ids=[0,4,11],rejected_token_id=12,prompt_fingerprint='same')
         self.assertEqual(len(unique_pairs([row,row])),1)
         self.assertEqual(partition('a  prompt'),partition('a prompt'))
+        self.assertEqual(task_fingerprint('Question: A  Math Problem'),task_fingerprint('a math problem'))
 
     def test_surface_variants_of_loop_are_not_positive_labels(self):
         row=dict(rejected_decoded='Wait',chosen_token_ids=[3,4,5],
