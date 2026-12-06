@@ -62,6 +62,11 @@ def sealed_rows(path,rows):
 
 def export(obj,prefix,folder):
     folder=Path(folder);receipt=json.loads((folder/'DONE.json').read_text())
+    previous=obj.get(prefix+'/DONE.json',optional=True)
+    if previous:
+        previous=json.loads(previous)
+        if previous.get('complete') and previous.get('model_sha256')==receipt['model_sha256'] and previous.get('archive_sha256'):
+            return previous  # Already uploaded and independently read back.
     archive=folder.with_suffix('.tar.gz')
     subprocess.run(['tar','-I','pigz -p 2 -1','-cf',str(archive),'-C',str(folder),
                     'model','DONE.json','TRAINING.json'],check=True)
@@ -101,7 +106,10 @@ def worker(c):
         if backup is not None:
             try:backup.wait(timeout=300)
             except subprocess.TimeoutExpired:stop(backup)
-        if not request:return
+        if not request:
+            if c.get('auto_shutdown') and (out/'BACKUP-VERIFIED.json').exists():
+                subprocess.run(['shutdown','-h','now'],check=True)
+            return
         if request['model_sha256']!=c['model_sha256']:raise ValueError('control/base mismatch')
         path=root/'main-data.jsonl'
         obj.get_file('training/main.jsonl',path,request['data_sha256'])
@@ -133,10 +141,11 @@ def summaries(root,folder,model,prompts):
 
 def controller(c):
     root=Path(c['root']);obj=Objects(c['access']);late=None
+    pilot_name=c.get('pilot_name','pilot');pilot=root/pilot_name
     val=Path(c['validation']);confirm=Path(c['confirmation'])
     eval_rows=load_rows(val)+load_rows(confirm)
     excluded={fingerprint(r['prompt']) for r in eval_rows}
-    long_prompts=[' '.join(r['prompt'].casefold().split()) for r in eval_rows if len(r['prompt'])>=48]
+    long_prompts=[' '.join(r['prompt'].casefold().split()).removeprefix('question: ') for r in eval_rows if len(r['prompt'])>=48]
     def clean(rows):
         valid=[]
         for r in rows:
@@ -162,17 +171,18 @@ def controller(c):
         return clean(rows)
     try:
         obj.put('CONTROL.json',json.dumps(dict(phase='collect',model_sha256=c['model_sha256'])).encode())
+        write(root/'CAMPAIGN.json',dict(phase='pilot-and-baseline-validation',updated_utc=time.time()))
         # A pilot is already being trained from corrected legacy labels.
         while subprocess.run(['systemctl','is-active','--quiet',c['pilot_unit']]).returncode==0:time.sleep(15)
         base=summaries(root,'baseline-val',c['model'],val)
         obj.put('BASELINE.json',json.dumps(base).encode())
         candidates=[]
-        if (root/'pilot/DONE.json').exists():
-            result=summaries(root,'pilot-val',root/'pilot/model',val)
-            decision=gate(base,result);write(root/'pilot/VALIDATION.json',decision)
-            obj.put('pilot/VALIDATION.json',json.dumps(decision).encode())
-            if decision['passed']:candidates.append(dict(name='pilot',model=root/'pilot/model',summary=result))
-            export(obj,'pilot',root/'pilot')
+        if (pilot/'DONE.json').exists():
+            result=summaries(root,pilot_name+'-val',pilot/'model',val)
+            decision=gate(base,result);write(pilot/'VALIDATION.json',decision)
+            obj.put(pilot_name+'/VALIDATION.json',json.dumps(decision).encode())
+            if decision['passed']:candidates.append(dict(name=pilot_name,model=pilot/'model',summary=result))
+            export(obj,pilot_name,pilot)
         # Reuse the old cap failures to find later loops and verified closures.
         late=start([PY,'-u','-m','spark_cpt.antidoom_mine','mine','--model',c['model'],
             '--model-sha256',c['model_sha256'],'--input',c['legacy_generations'],
@@ -226,6 +236,9 @@ def main():
     try:globals()[args.role](c)
     except Exception as e:
         write(Path(c['root'])/'CAMPAIGN-ERROR.json',dict(error_type=type(e).__name__,error=str(e)[:400],role=args.role))
+        if args.role=='controller':
+            try:Objects(c['access']).put('CONTROL.json',json.dumps(dict(phase='stop',reason='controller failed; preserve backups')).encode())
+            except Exception:pass
         raise
 
 

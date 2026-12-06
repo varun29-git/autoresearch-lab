@@ -96,6 +96,28 @@ def distinct_alternatives(row):
     return result
 
 
+def limit_closures(rows):
+    budget=sum(r.get('kind')!='verified_closure' for r in rows)//4
+    result=[]
+    for row in rows:
+        if row.get('kind')=='verified_closure':
+            if budget==0:continue
+            budget-=1
+        result.append(row)
+    return result
+
+
+def limit_anchors(rows):
+    budget=sum(r.get('kind')!='reference_anchor' for r in rows)//4
+    result=[]
+    for row in rows:
+        if row.get('kind')=='reference_anchor':
+            if budget==0:continue
+            budget-=1
+        result.append(row)
+    return result
+
+
 def unique_pairs(rows):
     seen = set(); prompt_count = Counter(); result = []
     for row in rows:
@@ -235,7 +257,10 @@ def trainer_class():
         # rejects head adapters. FTPO uses the real model forward instead.
         # Keep the published objective/reference logic, using the general HF
         # driver rather than DPO's incompatible fused-logprob initialization.
-        compute_loss=FTPOTrainer.compute_loss
+        def compute_loss(self,model,inputs,return_outputs=False,**kwargs):
+            self._metric_anchor=bool(inputs.pop('reference_anchor',False))
+            try:return FTPOTrainer.compute_loss(self,model,inputs,return_outputs=return_outputs,**kwargs)
+            finally:self._metric_anchor=False
         @contextmanager
         def _ftpo_null_ref_context(self,model):
             # Equivalent to the published no-reference-adapter branch. Its
@@ -246,7 +271,10 @@ def trainer_class():
 
         def _store_ftpo_metrics(self,metrics,train_eval='train'):
             for key,value in metrics.items():
-                self._ftpo_stored_metrics[train_eval][key].append(float(value.detach().float().mean()))
+                # Healthy base anchors win by construction, so they must
+                # never inflate the repair chosen-win stopping criterion.
+                label='reference_'+key if getattr(self,'_metric_anchor',False) else key
+                self._ftpo_stored_metrics[train_eval][label].append(float(value.detach().float().mean()))
 
         def __init__(self,model,ref_model,train_dataset,processing_class,args):
             self.ref_model=ref_model;self.is_peft_model=True
@@ -272,7 +300,7 @@ def trainer_class():
             chosen = torch.tensor([f['chosen_ids']], dtype=torch.long)
             return dict(prompt_ids=ids, attention_mask=torch.ones_like(ids, dtype=torch.bool),
                 rejected_token_id=torch.tensor([f['rejected_token_id']]), chosen_ids=chosen,
-                chosen_mask=torch.ones_like(chosen, dtype=torch.bool))
+                chosen_mask=torch.ones_like(chosen, dtype=torch.bool),reference_anchor=f.get('reference_anchor',False))
     return FastFTPO
 
 
@@ -281,24 +309,43 @@ def dataset(rows, tok, max_examples, max_length):
     from antidoom.ftpo_data import sample_rows, _regularise_chosen_examples, normalise_chosen_key
     cleaned=[distinct_alternatives(r) for r in rows]
     rows = unique_pairs([r for r in cleaned if r is not None and valid_pair(r, vocab_size=len(tok), max_length=max_length)])
-    loops=[r for r in rows if r.get('kind')!='verified_closure']
-    closes=[r for r in rows if r.get('kind')=='verified_closure']
     # A global preference for closing must not dominate localized loop repair.
-    rows=loops+closes[:len(loops)//4]
+    rows=limit_anchors(limit_closures(rows))
     if len(rows) < 64: raise ValueError('too few valid unique training pairs')
     pool_count=len(rows)
-    # Prompt-level holdout is already reserved during collection. Let the
-    # upstream source/token frequency regularizers select from the entire
-    # remaining pool rather than discarding an arbitrary additional 35%.
-    keep = min(max_examples, len(rows))
+    anchors=[r for r in rows if r.get('kind')=='reference_anchor']
+    rows=[r for r in rows if r.get('kind')!='reference_anchor']
+    # Upstream rejected-token normalization needs selection slack: asking
+    # for every row makes its fallback return the original frequencies.
+    # Keep 80% before source balancing; this is selection, not duplication.
+    policy_budget=int(max_examples*.8) if anchors else max_examples
+    keep = min(policy_budget, max(64,int(len(rows)*.8)))
     rows = sample_rows(rows, max_train_examples=keep, rejected_strength=.3, min_chosen_tokens=1,
                        seed=3407, source_balance_mode='sqrt')
+    # Source/loser downsampling can change the mixture, so enforce the same
+    # safety bound again on the actual optimizer examples.
+    rows=limit_closures(rows)
     examples = [dict(prompt_ids=r['context_token_ids'], rejected_token_id=r['rejected_token_id'],
         chosen_ids=r['chosen_token_ids'], chosen_keys=[normalise_chosen_key(s) for s in r['multi_chosen_decoded']]) for r in rows]
+    metadata={(tuple(r['context_token_ids']),r['rejected_token_id']):r for r in rows}
     examples = _regularise_chosen_examples(examples, .5, Counter())
+    rows=[metadata[(tuple(e['prompt_ids']),e['rejected_token_id'])] for e in examples]
+    rows=limit_closures(rows)
+    allowed={(tuple(r['context_token_ids']),r['rejected_token_id']) for r in rows}
+    examples=[dict(e,reference_anchor=False) for e in examples if (tuple(e['prompt_ids']),e['rejected_token_id']) in allowed]
+    # Preservation anchors are not new positive-token training targets and
+    # must not be stripped just because many naturally finished with EOS.
+    # Their preference term starts inactive; reference metrics are separate.
+    anchors=anchors[:min(len(rows)//4,max_examples-len(examples))]
+    for row in anchors:
+        examples.append(dict(prompt_ids=row['context_token_ids'],rejected_token_id=row['rejected_token_id'],
+            chosen_ids=row['chosen_token_ids'],reference_anchor=True))
+    rows+=anchors
     data=Dataset.from_list(examples)
     data.max_seq_length=max_length
     return data, dict(valid_pool=pool_count, sampled_rows=len(rows), train_examples=len(examples), max_length=max_length,
+                           train_kinds=dict(Counter(r.get('kind','unknown') for r in rows)),
+                           train_sources=dict(Counter(r.get('source_task','unknown') for r in rows)),
                            mean_prefix_tokens=sum(len(x['prompt_ids']) for x in examples)/max(1,len(examples)))
 
 
@@ -321,7 +368,15 @@ def qualify(args):
         raise ValueError('head adapter did not receive gradients')
     if not bool(torch.isfinite(loss)) or not all(bool(torch.isfinite(p.grad).all()) for p in model.parameters() if p.grad is not None):
         raise ValueError('nonfinite full-length loss/gradient')
+    model.zero_grad(set_to_none=True)
+    t._ftpo_stored_metrics={'train':defaultdict(list),'eval':defaultdict(list)}
+    anchor=t.ftpo_collator([dict(prompt_ids=ids[0].tolist(),rejected_token_id=int(scores.argmin()),
+        chosen_ids=[int(scores.argmax())],reference_anchor=True)])
+    anchor_loss=t.compute_loss(model,anchor)
+    if float(anchor_loss.detach())!=0. or 'chosen_win' in t._ftpo_stored_metrics['train']:
+        raise ValueError('preservation anchor changes initial preference or inflates chosen-win')
     report=dict(qualified=True, prefix_tokens=args.length, loss=float(loss.detach()), head_gradients_nonzero=True,
+        initial_reference_anchor_loss=float(anchor_loss.detach()),reference_anchor_excluded_from_stopping=True,
         initial_untying_logit_error=0., attention_evidence=error, seconds=time.monotonic()-start,
         peak_allocated_gib=torch.cuda.max_memory_allocated()/2**30, reference='adapter disabled',
         trainable_parameters=sum(p.numel() for p in model.parameters() if p.requires_grad))

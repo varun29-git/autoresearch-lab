@@ -1,5 +1,5 @@
 import unittest
-from spark_cpt.antidoom_repair import alternatives,partition,valid_pair,unique_pairs,distinct_alternatives,task_fingerprint
+from spark_cpt.antidoom_repair import alternatives,partition,valid_pair,unique_pairs,distinct_alternatives,task_fingerprint,limit_closures
 
 
 class AntiDoomTests(unittest.TestCase):
@@ -27,6 +27,13 @@ class AntiDoomTests(unittest.TestCase):
         self.assertEqual(result['chosen_token_ids'],[5])
         self.assertEqual(result['chosen_logprobs'],[-3])
         self.assertEqual(row['chosen_token_ids'],[3,4,5])
+
+    def test_closure_limit_after_source_downsampling(self):
+        # Keeping all closures after dropping loop rows would exceed 20%.
+        rows=[dict(kind='verified_closure') for _ in range(20)]+[dict(kind='repetition') for _ in range(20)]
+        result=limit_closures(rows)
+        self.assertEqual(sum(r['kind']=='verified_closure' for r in result),5)
+        self.assertEqual(sum(r['kind']=='repetition' for r in result),20)
 
     def test_gate_rejects_faster_but_less_correct_model(self):
         from spark_cpt.antidoom_eval import gate

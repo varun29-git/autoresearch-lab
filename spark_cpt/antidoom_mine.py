@@ -120,6 +120,60 @@ def gold_lookup():
             for r in rows for prefix in ['', 'Question: ']}
 
 
+def reference_anchors(llm,tok,path,limit=512):
+    """Reference retention on naturally finished training trajectories.
+
+    Use the unchanged FTPO loss: choose the current base winner and a
+    low-probability alternative at least six logits below it. Its preference
+    term is inactive initially; the reference MSE discourages collateral drift.
+    These are preservation anchors, not claims that the base answer is true.
+    """
+    from vllm import SamplingParams
+    candidates=[];seen=set();close=tok.convert_tokens_to_ids('</think>')
+    suffix='\n\nThink through the problem step by step, then respond with your final answer as "Answer: <your answer>".'
+    groups={}
+    for row in read_complete(path):
+        if row.get('finish_reason')!='stop' or row.get('status')!='no_loop':continue
+        users=[m['content'] for m in row.get('messages',[]) if m.get('role')=='user']
+        if not users:continue
+        raw=users[-1].removesuffix(suffix)
+        if partition(raw)!='train' or fingerprint(raw) in seen:continue
+        seen.add(fingerprint(raw));groups.setdefault(row.get('source_task','unknown'),[]).append((row,raw))
+    # Round robin across sources; one large corpus cannot supply all anchors.
+    cohort=[]
+    while groups and len(cohort)<limit:
+        for source in list(groups):
+            cohort.append(groups[source].pop(0))
+            if not groups[source]:del groups[source]
+            if len(cohort)>=limit:break
+    for row,raw in cohort:
+        prompt=tok.encode(row['prompt'],add_special_tokens=False)
+        generated=tok.encode(row['generation'],add_special_tokens=False)
+        end=len(generated)-int(bool(generated) and generated[-1]==tok.eos_token_id)
+        positions={end}
+        if close in generated:positions.add(generated.index(close))
+        else:positions.add(end//2)
+        for pos in sorted(positions):
+            ids=prompt+generated[:pos]
+            if len(ids)>24576 or pos<1:continue
+            candidates.append(dict(context_token_ids=ids,raw=raw,source=row.get('source_task','unknown'),sample=row.get('source_sample_id')))
+    result=[]
+    for start in range(0,len(candidates),64):
+        batch=candidates[start:start+64]
+        outputs=llm.generate([dict(prompt_token_ids=r['context_token_ids']) for r in batch],
+            SamplingParams(temperature=0,max_tokens=1,logprobs=50,skip_special_tokens=False),use_tqdm=False)
+        for item,out in zip(batch,outputs):
+            lp={int(i):float(v.logprob) for i,v in out.outputs[0].logprobs[0].items()}
+            good=max(lp,key=lp.get);bad=min(lp,key=lp.get);gap=lp[good]-lp[bad]
+            if gap<6 or tok.decode([good]).strip().casefold()==tok.decode([bad]).strip().casefold():continue
+            result.append(dict(context_token_ids=item['context_token_ids'],rejected_token_id=bad,
+                chosen_token_ids=[good],multi_chosen_decoded=[tok.decode([good])],rejected_decoded=tok.decode([bad]),
+                base_sha256=BASE_SHA,source_task=item['source'],source_sample_id=item['sample'],source_prompt=item['raw'],
+                prompt_fingerprint=fingerprint(item['raw']),partition='train',mode='high',kind='reference_anchor',
+                initial_preference_margin=gap,reference_preservation_only=True))
+    return result
+
+
 def verified_closures(llm,tok,states,golds):
     """FTPO closure labels only after a deployment-cap failure AND verified answer.
 
@@ -226,6 +280,10 @@ def mine(args):
             if len(batch)>=128:yield batch;batch=[]
         if batch:yield batch
     try:
+        if args.input and not (root/'ANCHORS-DONE.json').exists():
+            anchors=reference_anchors(llm,tok,args.input)
+            for row in anchors:append(root/'pairs.jsonl',row);pairs+=1
+            write(root/'ANCHORS-DONE.json',dict(pairs=len(anchors),preservation_only=True))
         for batch in batches():
             if (root/'STOP').exists():break
             active=batch;pending=[];capped=[]
@@ -265,12 +323,25 @@ def mine(args):
     finally:close_engine(llm)
 
 
+def anchors(args):
+    from transformers import AutoTokenizer
+    if sha(Path(args.model)/'model.safetensors')!=BASE_SHA:raise ValueError('wrong base weights')
+    tok=AutoTokenizer.from_pretrained(args.model,trust_remote_code=True)
+    root=Path(args.output);root.mkdir(parents=True,exist_ok=True)
+    llm=engine(args.model)
+    try:
+        rows=reference_anchors(llm,tok,args.input)
+        for row in rows:append(root/'pairs.jsonl',row)
+        write(root/'ANCHORS-DONE.json',dict(pairs=len(rows),preservation_only=True))
+    finally:close_engine(llm)
+
+
 def main():
     p=argparse.ArgumentParser();s=p.add_subparsers(dest='command',required=True)
-    for name in ['mine','rescore']:
+    for name in ['mine','rescore','anchors']:
         q=s.add_parser(name);q.add_argument('--model',required=True);q.add_argument('--output',required=True)
         q.add_argument('--model-sha256',required=True)
-        if name=='rescore':q.add_argument('--input',required=True)
+        if name in ['rescore','anchors']:q.add_argument('--input',required=True)
         else:
             q.add_argument('--worker',type=int,required=True);q.add_argument('--workers',type=int,required=True)
             q.add_argument('--target',type=int,default=6000);q.add_argument('--cap',type=int,default=16384)
