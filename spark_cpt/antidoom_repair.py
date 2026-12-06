@@ -225,7 +225,7 @@ def attention_contract(model):
     return reports
 
 
-def model_and_tokenizer(path, *, rank=256, qualify=False):
+def model_and_tokenizer(path, *, rank=256, qualify=False, head_only=False):
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
     from peft import LoraConfig, get_peft_model
@@ -255,7 +255,7 @@ def model_and_tokenizer(path, *, rank=256, qualify=False):
     else: error = None
     torch.manual_seed(3407)
     model = get_peft_model(model, LoraConfig(r=rank, lora_alpha=rank//2, lora_dropout=0., bias='none',
-        target_modules=TARGETS, task_type='CAUSAL_LM'))
+        target_modules=['lm_head'] if head_only else TARGETS, task_type='CAUSAL_LM'))
     model.config.use_cache = False
     model.enable_input_require_grads()
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
@@ -369,7 +369,7 @@ def dataset(rows, tok, max_examples, max_length):
 def qualify(args):
     import torch
     if sha(Path(args.model)/'model.safetensors')!=BASE_SHA:raise ValueError('wrong base weights')
-    cls = trainer_class(); model, tok, error = model_and_tokenizer(args.model, qualify=True)
+    cls = trainer_class(); model, tok, error = model_and_tokenizer(args.model, qualify=True,rank=args.rank,head_only=args.head_only)
     ids = (torch.arange(args.length, device='cuda')[None] % 5000) + 20
     model.eval()
     with torch.no_grad(): scores = model(input_ids=ids).logits[0, -1].float(); top = scores.topk(3).indices.tolist()
@@ -411,7 +411,7 @@ def train(args):
         count=len(rows);rows=exclude_prompts(rows,exclusion);excluded=count-len(rows)
     if sha(Path(args.model)/'model.safetensors')!=BASE_SHA:raise ValueError('wrong base weights')
     if any(r.get('base_sha256')!=BASE_SHA for r in rows): raise ValueError('pair/model identity mismatch')
-    model,tok,_=model_and_tokenizer(args.model)
+    model,tok,_=model_and_tokenizer(args.model,rank=args.rank,head_only=args.head_only)
     data,info=dataset(rows,tok,args.examples,args.length)
     world=int(os.environ.get('WORLD_SIZE','1'))
     accumulation=max(1,16//world)
@@ -430,6 +430,7 @@ def train(args):
         write(Path(args.output)/'TRAINING.json',dict(**info,world_size=world,effective_batch=world*accumulation,
             base_sha256=BASE_SHA,data_sha256=sha(args.data),learning_rate=args.lr,early_stopping_chosen_win=args.stop_win,
             exclusion_sha256=sha(exclusion) if exclusion.exists() else None,excluded_prompt_rows=excluded,
+            adapter_rank=args.rank,head_only=args.head_only,
             head_untied=True,last_logits_only=True,prompt_truncation=False,gradient_checkpointing=True))
     trainer.train(); trainer.accelerator.wait_for_everyone()
     if trainer.is_world_process_zero():
@@ -483,8 +484,10 @@ def export_model(base,tok,args,steps):
 def export(args):
     """Resume export from durable adapter weights without repeating updates."""
     from peft.utils.save_and_load import load_peft_weights,set_peft_model_state_dict
+    from peft import LoraConfig
     if sha(Path(args.model)/'model.safetensors')!=BASE_SHA:raise ValueError('wrong base weights')
-    model,tok,_=model_and_tokenizer(args.model)
+    config=LoraConfig.from_pretrained(Path(args.output)/'adapter')
+    model,tok,_=model_and_tokenizer(args.model,rank=config.r,head_only=set(config.target_modules)=={'lm_head'})
     result=set_peft_model_state_dict(model,load_peft_weights(Path(args.output)/'adapter',device='cpu'))
     if result.unexpected_keys:raise ValueError('unexpected adapter state keys')
     if any('lora_' in key for key in result.missing_keys):raise ValueError('incomplete adapter weights')
@@ -498,11 +501,13 @@ def main():
     p=argparse.ArgumentParser();sp=p.add_subparsers(dest='command',required=True)
     q=sp.add_parser('qualify');q.add_argument('--model',required=True);q.add_argument('--length',type=int,default=16384);q.add_argument('--output',required=True)
     q.add_argument('--model-sha256',required=True)
+    q.add_argument('--rank',type=int,default=256);q.add_argument('--head-only',action='store_true')
     t=sp.add_parser('train');t.add_argument('--model',required=True);t.add_argument('--data',required=True);t.add_argument('--output',required=True)
     t.add_argument('--model-sha256',required=True)
     t.add_argument('--examples',type=int,default=12000);t.add_argument('--length',type=int,default=32768)
     t.add_argument('--lr',type=float,default=1.5e-5);t.add_argument('--stop-win',type=float,default=.35)
     t.add_argument('--exclusion-hashes',help='Optional prompt-only hash manifest; defaults to a .exclude.json companion of the data file')
+    t.add_argument('--rank',type=int,default=256);t.add_argument('--head-only',action='store_true')
     e=sp.add_parser('export');e.add_argument('--model',required=True);e.add_argument('--model-sha256',required=True);e.add_argument('--output',required=True)
     a=p.parse_args();global BASE_SHA;BASE_SHA=a.model_sha256;globals()[a.command](a)
 
