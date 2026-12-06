@@ -62,6 +62,7 @@ def run(args):
         plan.update(thinking=args.thinking,controller='upstream native tools; assistant reasoning history retained')
     if args.context_length:
         plan.update(context_length=args.context_length,generation_budget='min(requested cap, context remaining); no history truncation')
+    plan['request_timeout_seconds']=args.timeout
     plan['model_budget_and_decode_failures']='retained as failed tasks; reported separately from network/runtime failures'
     if (root/'PLAN.json').exists() and json.loads((root/'PLAN.json').read_text())!=plan:
         raise ValueError('refusing to mix different model/source/config runs')
@@ -105,7 +106,7 @@ def run(args):
         begin=time.monotonic();tls.wire=[]
         if args.arm=='baseline':
             agent=native_agent(args.model,base_url=args.base,max_turns=40,
-                temperature=0,repair=True,json_mode=True,max_tokens=args.max_tokens)
+                temperature=0,repair=True,json_mode=True,max_tokens=args.max_tokens,timeout=args.timeout)
             agent.validator=env.format_check
         else:agent=CorrectedAgent(args.base,args.model,name,max_tokens=args.max_tokens)
         submission=None;error=None
@@ -163,6 +164,7 @@ def main():
     p.add_argument('--retain-serving-errors',action='store_true',help='Complete the deployment evaluation; retain serving failures as failed tasks with explicit error counts')
     p.add_argument('--thinking',choices=['high','low','off'],help='Native tools with explicit template thinking and retained assistant reasoning')
     p.add_argument('--context-length',type=int,help='Use server chat tokenization to fit completions without truncating prompt history')
+    p.add_argument('--timeout',type=int,default=300,help='Per-completion HTTP timeout, including generation')
     p.add_argument('--envs',default='upi,gst,form,form_multidoc,support,trip');run(p.parse_args())
 
 
