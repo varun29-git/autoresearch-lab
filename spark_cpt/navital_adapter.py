@@ -1,7 +1,7 @@
 """Public-observation-only Navital agent adapter; unchanged upstream grading.
 
 This opt-in agent is distinct from the stock benchmark harness. It uses a
-schema-constrained submission tool, an initial required tool call, and an
+schema-constrained JSON action channel, an initial required tool action, and an
 unchanged-result loop guard. It never reads task parameters, oracle answers,
 grader feedback, or hidden task metadata when making decisions.
 """
@@ -16,7 +16,9 @@ import urllib.request
 
 FINAL_TOOL='submit_final'
 POLICY=('Operate using the supplied tools in this synthetic environment. '
-    'Gather the facts and policy needed for the request, then call submit_final with the complete requested submission. '
+    'Respond with exactly one JSON action object with keys "name" and "arguments". '
+    'The controller executes the selected tool and returns its observation. Do not emit native tool-call tags. '
+    'Gather the facts and policy needed for the request, then select submit_final with the complete requested submission. '
     'A promise to call a tool is not an action. Read results before choosing another action. '
     'Do not repeat unchanged lookups without a reason. Do not invent document contents or claim actions you have not performed. '
     'Use the field names and language requested in the task. Tools and policy remain authoritative.')
@@ -110,43 +112,53 @@ class CorrectedAgent:
     def __init__(self,base,model,env,*,max_turns=40,max_tokens=4096):
         self.base,self.model,self.env=base,model,env
         self.max_turns,self.max_tokens=max_turns,max_tokens
-        self.schema=submission_schema(env);self.name='corrected-terminal-tool-v1'
+        self.schema=submission_schema(env);self.name='corrected-json-action-v2'
         self.transcript=[];self.wire=[];self.meta={}
 
     def solve(self,obs,call_tool,task=None):
-        messages=[dict(role='system',content=POLICY),dict(role='user',content=obs['prompt'])]
-        self.transcript=messages;self.wire=[]
+        self.wire=[]
         self.meta=dict(repaired=False,turns=0,turns_exhausted=False,error=None,
-            controller=self.name,loop_guard=False,initial_tool_required=True,finalization='schema_tool',
+            controller=self.name,loop_guard=False,initial_tool_required=True,finalization='json_schema_action',
             tokens=0,completion_tokens=0,real_tool_calls=0,terminal_attempts=0)
         if any(t['function']['name']==FINAL_TOOL for t in obs['tools']):raise ValueError('reserved terminal tool collision')
         final=dict(type='function',function=dict(name=FINAL_TOOL,
             description='Finish the task now with the final structured submission requested in the prompt. '
                 'Use only gathered evidence. This ends the conversation; it is not a lookup or a way to request more tools.',
             parameters=object_schema({'submission':self.schema},['submission'])))
+        definitions=[t['function'] for t in obs['tools']]+[final['function']]
+        messages=[dict(role='system',content=POLICY+'\nAvailable tools and schemas:\n'+
+            json.dumps(definitions,ensure_ascii=False)),dict(role='user',content=obs['prompt'])]
+        self.transcript=messages
         repeats=Counter();force_final=False;no_calls=0
         for turn in range(self.max_turns+1):
             if turn==self.max_turns:self.meta['turns_exhausted']=True
             forced=force_final or turn==self.max_turns
             tools=[final] if forced else copy.deepcopy(obs['tools'])+([final] if turn else [])
             if not tools:raise ValueError('initial task has no tools')
-            body=dict(model=self.model,messages=messages,tools=tools,tool_choice='required',
-                parallel_tool_calls=False,temperature=0,top_k=0,max_tokens=self.max_tokens)
+            decision_schema={'anyOf':[object_schema(dict(name=dict(type='string',enum=[t['function']['name']]),
+                arguments=t['function'].get('parameters') or {'type':'object'}),['name','arguments']) for t in tools]}
+            body=dict(model=self.model,messages=messages,temperature=0,top_k=0,max_tokens=self.max_tokens,
+                reasoning_format='none',response_format=dict(type='json_schema',json_schema=dict(
+                    name='agent_action',strict=True,schema=decision_schema)))
             response=post(self.base,body)
             self.wire.append(dict(request=copy.deepcopy(body),response=response))
             self.meta['turns']+=1
             usage=response.get('usage',{});self.meta['tokens']+=usage.get('total_tokens',0)
             self.meta['completion_tokens']+=usage.get('completion_tokens',0)
             choice=response['choices'][0];msg=copy.deepcopy(choice['message']);messages.append(msg)
-            calls=msg.get('tool_calls') or []
+            try:decision=json.loads(msg.get('content') or '')
+            except (ValueError,TypeError):decision=None
+            invalid=schema_problem(decision,decision_schema)
+            calls=[] if invalid else [dict(id=f'action-{turn}',function=dict(
+                name=decision['name'],arguments=decision['arguments']))]
             if choice.get('finish_reason')=='length':self.meta['truncated']=self.meta.get('truncated',0)+1
             if not calls:
                 self.meta['repaired']=True
                 if forced:return None
                 no_calls+=1
                 if no_calls>=2:force_final=True
-                messages.append(dict(role='user',content='No tool call or final submission was received. '
-                    'Call an available tool now. When you have sufficient evidence, call submit_final.'))
+                messages.append(dict(role='user',content='The action JSON was invalid: '+str(invalid)+'. '
+                    'Return one action object with name and arguments.'))
                 continue
             terminal=None;problem=None
             for i,call in enumerate(calls):
@@ -172,7 +184,8 @@ class CorrectedAgent:
                     signature=json.dumps([name,args,result],sort_keys=True,ensure_ascii=False)
                     repeats[signature]+=1
                     if repeats[signature]>=3:force_final=True;self.meta['loop_guard']=True
-                messages.append(dict(role='tool',tool_call_id=cid,content=json.dumps(result,ensure_ascii=False)))
+                messages.append(dict(role='user',content='Observation from '+name+' with arguments '+
+                    json.dumps(args,ensure_ascii=False)+':\n'+json.dumps(result,ensure_ascii=False)))
             if terminal is not None:return terminal
             if problem:
                 self.meta['repaired']=True

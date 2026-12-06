@@ -6,8 +6,8 @@ from spark_cpt.navital_adapter import CorrectedAgent,schema_problem,submission_s
 
 def response(name,args):
     import json
-    return dict(choices=[dict(finish_reason='tool_calls',message=dict(role='assistant',content='',
-        tool_calls=[dict(id='call',type='function',function=dict(name=name,arguments=json.dumps(args)))]))])
+    return dict(choices=[dict(finish_reason='stop',message=dict(role='assistant',
+        content=json.dumps(dict(name=name,arguments=args))))])
 
 
 class NavitalAdapterTests(unittest.TestCase):
@@ -30,10 +30,15 @@ class NavitalAdapterTests(unittest.TestCase):
             result=agent.solve(observation,lambda n,a:calls.append((n,a)) or {'value':42},HiddenTask())
         self.assertEqual(result,{'status':'plan','answer':{'ok':True}})
         self.assertEqual(calls,[('lookup',{})])
-        self.assertEqual([x['function']['name'] for x in requests[0]['tools']],['lookup'])
-        self.assertIn('submit_final',[x['function']['name'] for x in requests[1]['tools']])
+        def names(request):
+            return [x['properties']['name']['enum'][0] for x in
+                request['response_format']['json_schema']['schema']['anyOf']]
+        self.assertNotIn('tools',requests[0])
+        self.assertEqual(names(requests[0]),['lookup'])
+        self.assertIn('submit_final',names(requests[1]))
         self.assertEqual(requests[1]['messages'][2]['role'],'assistant')
-        self.assertEqual(requests[1]['messages'][3]['role'],'tool')
+        self.assertEqual(requests[1]['messages'][3]['role'],'user')
+        self.assertIn('Observation from lookup',requests[1]['messages'][3]['content'])
 
     def test_unchanged_result_guard_preserves_original_observations(self):
         observation=dict(prompt='Complete the job.',tools=[dict(type='function',
@@ -46,7 +51,8 @@ class NavitalAdapterTests(unittest.TestCase):
             result=agent.solve(observation,lambda n,a:{'value':42})
         self.assertTrue(agent.meta['loop_guard'])
         self.assertEqual(result['answer'],{'value':42})
-        self.assertEqual([x['function']['name'] for x in requests[-1]['tools']],['submit_final'])
+        branches=requests[-1]['response_format']['json_schema']['schema']['anyOf']
+        self.assertEqual([x['properties']['name']['enum'][0] for x in branches],['submit_final'])
 
     def test_support_status_and_decision_remain_separate(self):
         schema=submission_schema('support')
