@@ -1,0 +1,251 @@
+"""Parallel, resumable AntiDoom mining with bounded chunked generation.
+
+Liquid4All/antidoom's detector and token-boundary refinement are reused. Tokens
+after a detected loop are never generated just to reach an arbitrary cap.
+Alternative logits are requested only at the exact training position.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from fractions import Fraction
+import gc
+import hashlib
+import json
+import os
+from pathlib import Path
+import time
+
+from spark_cpt.antidoom_repair import BASE_SHA, alternatives, fingerprint, partition, sha, write
+
+
+def append(path, row):
+    with Path(path).open('a') as f:
+        f.write(json.dumps(row, ensure_ascii=False, separators=(',', ':'))+'\n');f.flush()
+
+
+def read_complete(path):
+    if not Path(path).exists():return []
+    rows=[]
+    with Path(path).open() as f:
+        for line in f:
+            try:rows.append(json.loads(line))
+            except json.JSONDecodeError:continue
+    return rows
+
+
+def engine(model, seqs=64):
+    from vllm import LLM
+    return LLM(model=model,dtype='bfloat16',trust_remote_code=True,max_model_len=32768,
+        gpu_memory_utilization=.82,enable_prefix_caching=True,max_num_seqs=seqs,
+        max_num_batched_tokens=8192,max_logprobs=64,generation_config='vllm',
+        compilation_config=dict(mode=0,cudagraph_mode='FULL_DECODE_ONLY',
+            cudagraph_capture_sizes=[1,2,4,8,16,32,seqs],max_cudagraph_capture_size=seqs))
+
+
+def close_engine(llm):
+    core=getattr(getattr(llm,'llm_engine',None),'engine_core',None)
+    if core is not None:core.shutdown()
+    del llm;gc.collect()
+
+
+def score(llm, tok, candidates):
+    from vllm import SamplingParams
+    if not candidates:return []
+    params=SamplingParams(temperature=0,max_tokens=1,logprobs=50,skip_special_tokens=False)
+    outputs=llm.generate([dict(prompt_token_ids=x['context_token_ids']) for x in candidates],params,use_tqdm=False)
+    rows=[];special=set(tok.all_special_ids)
+    for item,out in zip(candidates,outputs):
+        piece=out.outputs[0]
+        lp={int(i):float(x.logprob) for i,x in piece.logprobs[0].items()}
+        bad=item['rejected_token_id']
+        if bad not in lp or lp[bad]<max(lp.values())-5:continue
+        # The alternative distribution is deliberately independent of the
+        # near-greedy temperature used to elicit the original failure.
+        good=alternatives(lp,bad,temperature=1.,min_p=.01,limit=50)
+        good=[i for i in good if i not in special and any(c.isalnum() for c in tok.decode([i]))][:20]
+        if not good:continue
+        rows.append(dict(**item,chosen_token_ids=good,
+            multi_chosen_decoded=[tok.decode([i],skip_special_tokens=False) for i in good],
+            rejected_decoded=tok.decode([bad],skip_special_tokens=False),
+            context_with_chat_template=tok.decode(item['context_token_ids'],skip_special_tokens=False),
+            rejected_logprob=lp[bad],chosen_logprobs=[lp[i] for i in good],
+            alternative_temperature=1.,base_sha256=BASE_SHA))
+    return rows
+
+
+def candidate(state, tok):
+    from antidoom.tokens import TokenState
+    from antidoom.repetition import find_inner_repetition
+    from antidoom.generate import select_rejected_token_index_token_aware
+    tokens=TokenState('');tokens.append(tok.convert_ids_to_tokens(state['ids']),{})
+    detected,hit=find_inner_repetition(tokens.text,min_repeats=4,max_period=4096,
+        min_period=1,min_total_repeated=60,sample_len=16,sample_interval=128)
+    if not detected:return None
+    index=select_rejected_token_index_token_aware(tokens,hit.start,hit.repeat_start,hit.end,state['ids'])
+    if index is None:return None
+    return dict(context_token_ids=state['prompt_ids']+state['ids'][:index],
+        rejected_token_id=state['ids'][index],source_task=state['source'],
+        source_sample_id=state['sample_id'],source_prompt=state['raw_prompt'],
+        prompt_fingerprint=state['fingerprint'],partition='train',mode=state['mode'],
+        kind='repetition',repetition=dict(start=hit.start,repeat_start=hit.repeat_start,
+            period=hit.period,repeats=hit.repeats,rejected_token_index=index),
+        generated_tokens_at_detection=len(state['ids']))
+
+
+def numeric_answer(text):
+    import re
+    final=text.rsplit('</think>',1)[-1]
+    boxed=re.findall(r'\\boxed\{([^{}]+)\}',final)
+    if boxed:final=boxed[-1]
+    values=re.findall(r'[-+]?\d[\d,]*(?:\.\d+)?(?:/\d+)?',final)
+    if not values:return None
+    try:return Fraction(values[-1].replace(',',''))
+    except (ValueError,ZeroDivisionError):return None
+
+
+def gold_lookup():
+    from datasets import load_dataset
+    rows=load_dataset('openai/gsm8k','main',split='train')
+    return {fingerprint(r['question']):numeric_answer(r['answer'].split('####')[-1]) for r in rows}
+
+
+def verified_closures(llm,tok,states,golds):
+    """FTPO closure labels only after a deployment-cap failure AND verified answer.
+
+    The close token is a counterfactual data-collection intervention. Release
+    evaluation never supplies or forces it. No evaluation answers are used.
+    """
+    from vllm import SamplingParams
+    close=tok.convert_tokens_to_ids('</think>');work=[]
+    for s in states:
+        gold=golds.get(s['fingerprint'])
+        if gold is None or len(s['ids'])<4096:continue
+        cut=min(2048,len(s['ids'])-1)
+        if close in s['ids'][:cut] or s['ids'][cut]==close:continue
+        work.append((s,cut,gold))
+    if not work:return []
+    prompts=[dict(prompt_token_ids=s['prompt_ids']+s['ids'][:cut]+[close]) for s,cut,_ in work]
+    outputs=llm.generate(prompts,SamplingParams(temperature=0,max_tokens=1024,skip_special_tokens=False),use_tqdm=False)
+    result=[]
+    for (s,cut,gold),out in zip(work,outputs):
+        x=out.outputs[0]
+        if x.finish_reason!='stop' or not x.token_ids or x.token_ids[-1]!=tok.eos_token_id:continue
+        if numeric_answer(x.text)!=gold:continue
+        result.append(dict(context_token_ids=s['prompt_ids']+s['ids'][:cut],rejected_token_id=s['ids'][cut],
+            chosen_token_ids=[close],multi_chosen_decoded=['</think>'],rejected_decoded=tok.decode([s['ids'][cut]]),
+            context_with_chat_template=tok.decode(s['prompt_ids']+s['ids'][:cut],skip_special_tokens=False),
+            base_sha256=BASE_SHA,source_task='verified_gsm8k_train_closure',source_sample_id=s['sample_id'],
+            source_prompt=s['raw_prompt'],prompt_fingerprint=s['fingerprint'],partition='train',mode=s['mode'],
+            kind='verified_closure',verification=dict(train_only=True,answer=str(gold),natural_answer_eos=True,
+                original_cap_tokens=len(s['ids']),counterfactual_answer=x.text)))
+    return result
+
+
+def rescore(args):
+    from transformers import AutoTokenizer
+    if sha(Path(args.model)/'model.safetensors')!=BASE_SHA:raise ValueError('wrong base weights')
+    tok=AutoTokenizer.from_pretrained(args.model,trust_remote_code=True)
+    output=Path(args.output);output.mkdir(parents=True,exist_ok=True)
+    done={x['prompt_fingerprint'] for x in read_complete(output/'pairs.jsonl')}
+    candidates=[]
+    for row in read_complete(args.input):
+        raw=row.get('source_prompt') or row.get('source_task','')+':'+str(row.get('prompt_id'))
+        fp=fingerprint(raw)
+        if fp in done or partition(raw)!='train':continue
+        ids=tok.encode(row['context_with_chat_template'],add_special_tokens=False)
+        bad=tok.convert_tokens_to_ids(row['rejected_raw'])
+        if len(ids)+1>32768 or not isinstance(bad,int):continue
+        candidates.append(dict(context_token_ids=ids,rejected_token_id=bad,source_task=row.get('source_task','legacy'),
+            source_sample_id=row.get('source_sample_id'),source_prompt=raw,prompt_fingerprint=fp,partition='train',
+            mode='high',kind='repetition',legacy_rescored=True))
+    llm=engine(args.model);count=0
+    try:
+        for start in range(0,len(candidates),64):
+            for row in score(llm,tok,candidates[start:start+64]):append(output/'pairs.jsonl',row);count+=1
+            write(output/'PROGRESS.json',dict(scored=min(start+64,len(candidates)),candidates=len(candidates),pairs=count,complete=False))
+        write(output/'DONE.json',dict(complete=True,pairs=count,base_sha256=BASE_SHA))
+    finally:close_engine(llm)
+
+
+def mine(args):
+    from transformers import AutoTokenizer
+    from vllm import SamplingParams
+    from antidoom.config import GenerationConfig
+    from antidoom.prompts import iter_raw_prompts
+    if sha(Path(args.model)/'model.safetensors')!=BASE_SHA:raise ValueError('wrong base weights')
+    tok=AutoTokenizer.from_pretrained(args.model,trust_remote_code=True)
+    root=Path(args.output);root.mkdir(parents=True,exist_ok=True)
+    previous=read_complete(root/'generations.jsonl');done={x['prompt_fingerprint'] for x in previous}
+    counts=Counter(x['status'] for x in previous);pairs=len(read_complete(root/'pairs.jsonl'))
+    try:golds=gold_lookup()
+    except Exception as e:golds={};write(root/'CLOSURE-LOOKUP.json',dict(available=False,error=type(e).__name__))
+    cfg=GenerationConfig(model_name=args.model,tokenizer_name=args.model,hf_dataset='LiquidAI/antidoom-mix-v1.0',
+        prompt_field='conversations',hf_source_field='source')
+    llm=engine(args.model);start=time.monotonic();chunk=512
+    def batches():
+        batch=[]
+        for record in iter_raw_prompts(cfg):
+            raw=record.raw_prompt;fp=fingerprint(raw)
+            if int(fp[8:16],16)%args.workers!=args.worker or fp in done or partition(raw)!='train':continue
+            mode='low' if int(fp[16:20],16)%8==0 else 'high'
+            prompt=tok.apply_chat_template(record.messages,tokenize=False,add_generation_prompt=True,
+                enable_thinking=True,reasoning_effort=mode)
+            ids=tok.encode(prompt,add_special_tokens=False)
+            if len(ids)>8192:continue
+            batch.append(dict(prompt_ids=ids,ids=[],raw_prompt=raw,fingerprint=fp,mode=mode,
+                source=record.metadata.get('source_task','unknown'),sample_id=record.metadata.get('sample_id')))
+            if len(batch)>=128:yield batch;batch=[]
+        if batch:yield batch
+    try:
+        for batch in batches():
+            if (root/'STOP').exists():break
+            active=batch;pending=[];capped=[]
+            while active:
+                prompts=[dict(prompt_token_ids=s['prompt_ids']+s['ids']) for s in active]
+                left=min(args.cap-len(s['ids']) for s in active)
+                outputs=llm.generate(prompts,SamplingParams(temperature=.01,top_p=1.,top_k=50,
+                    max_tokens=min(chunk,left),skip_special_tokens=False),use_tqdm=False)
+                again=[]
+                for s,out in zip(active,outputs):
+                    x=out.outputs[0];s['ids'].extend(x.token_ids)
+                    found=candidate(s,tok)
+                    if found:
+                        pending.append(found);status='loop_detected'
+                    elif x.finish_reason=='stop':status='natural_stop'
+                    elif len(s['ids'])>=args.cap:status='capped_undetected';capped.append(s)
+                    else:again.append(s);continue
+                    done.add(s['fingerprint']);counts[status]+=1
+                    append(root/'generations.jsonl',dict(prompt_fingerprint=s['fingerprint'],source_task=s['source'],
+                        source_sample_id=s['sample_id'],source_prompt=s['raw_prompt'],mode=s['mode'],
+                        prompt_token_ids=s['prompt_ids'],generated_token_ids=s['ids'],status=status,
+                        generated_tokens=len(s['ids']),natural_eos=bool(s['ids'] and s['ids'][-1]==tok.eos_token_id),
+                        base_sha256=BASE_SHA))
+                for row in score(llm,tok,pending):append(root/'pairs.jsonl',row);pairs+=1
+                pending=[]
+                write(root/'PROGRESS.json',dict(worker=args.worker,workers=args.workers,pairs=pairs,
+                    statuses=dict(counts),active=len(again),elapsed_seconds=time.monotonic()-start,
+                    cap=args.cap,chunk_tokens=chunk,base_sha256=BASE_SHA,updated_utc=time.time()))
+                active=again
+                # Finish the current chunk, preserving unfinished requests for
+                # future replay, before yielding the GPU to training.
+                if (root/'STOP').exists():
+                    write(root/'UNFINISHED.json',active);active=[]
+            for row in verified_closures(llm,tok,capped,golds):append(root/'pairs.jsonl',row);pairs+=1
+            if pairs>=args.target:break
+        write(root/'DONE.json',dict(complete=True,pairs=pairs,statuses=dict(counts),stopped=(root/'STOP').exists()))
+    finally:close_engine(llm)
+
+
+def main():
+    p=argparse.ArgumentParser();s=p.add_subparsers(dest='command',required=True)
+    for name in ['mine','rescore']:
+        q=s.add_parser(name);q.add_argument('--model',required=True);q.add_argument('--output',required=True)
+        if name=='rescore':q.add_argument('--input',required=True)
+        else:
+            q.add_argument('--worker',type=int,required=True);q.add_argument('--workers',type=int,required=True)
+            q.add_argument('--target',type=int,default=6000);q.add_argument('--cap',type=int,default=16384)
+    args=p.parse_args();globals()[args.command](args)
+
+
+if __name__=='__main__':main()

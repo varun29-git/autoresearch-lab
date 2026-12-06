@@ -1,0 +1,316 @@
+"""Spark integration for Liquid4All/antidoom (Apache-2.0).
+
+The upstream repetition detector, token-boundary refinement, FTPO objective,
+reference tether and frequency regularizers are reused. This module repairs
+low-temperature alternative selection, carries exact token IDs, and supplies
+an unpadded FlashAttention training path with an explicitly untied output head.
+Run artifacts and configuration belong outside this repository.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import random
+import time
+
+BASE_SHA = '428f04df18b5ee623fcd9a733e87204672673a7f8068c7b991919524f114e558'
+TARGETS = ['q_k_v_proj', 'g_proj', 'out_proj', 'gate_proj', 'up_proj', 'down_proj', 'lm_head']
+FLASH_REVISION = 'cd764f5ad1b4f77d38035319aa7a743442df5c58'
+
+
+def write(path, value):
+    path = Path(path); path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.tmp')
+    with tmp.open('w') as f:
+        json.dump(value, f, ensure_ascii=False, indent=2); f.write('\n'); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with Path(path).open('rb') as f:
+        for b in iter(lambda: f.read(8 << 20), b''): h.update(b)
+    return h.hexdigest()
+
+
+def fingerprint(text):
+    return hashlib.sha256(' '.join(text.split()).encode()).hexdigest()
+
+
+def alternatives(logprobs, rejected, *, temperature=1.0, min_p=.01, limit=20):
+    """Conditional probabilities: remove the loser BEFORE stable exponentiation."""
+    if temperature <= 0: raise ValueError('alternative temperature must be positive')
+    items = [(int(i), float(lp)) for i, lp in logprobs.items()
+             if int(i) != rejected and math.isfinite(float(lp))]
+    if not items: return []
+    best = max(lp for _, lp in items)
+    threshold = math.log(min_p) if min_p > 0 else -math.inf
+    items = [(i, lp) for i, lp in items if (lp - best) / temperature >= threshold]
+    return [i for i, _ in sorted(items, key=lambda x: (-x[1], x[0]))[:limit]]
+
+
+def partition(prompt):
+    """Reserve a stable prompt-level holdout, shared by legacy and fresh rows."""
+    return 'holdout' if int(fingerprint(prompt)[:8], 16) % 20 == 0 else 'train'
+
+
+def valid_pair(row, *, vocab_size, max_length=32768):
+    ids = row.get('context_token_ids', [])
+    bad = row.get('rejected_token_id')
+    good = row.get('chosen_token_ids', [])
+    if row.get('partition') != 'train' or not ids or len(ids) + 1 > max_length: return False
+    if not isinstance(bad, int) or not good or bad in good: return False
+    return all(isinstance(i, int) and 0 <= i < vocab_size for i in ids + good + [bad])
+
+
+def unique_pairs(rows):
+    seen = set(); prompt_count = Counter(); result = []
+    for row in rows:
+        key = hashlib.sha256(json.dumps([row['context_token_ids'], row['rejected_token_id']], separators=(',', ':')).encode()).hexdigest()
+        prompt = row['prompt_fingerprint']
+        if key in seen or prompt_count[prompt] >= 2: continue
+        seen.add(key); prompt_count[prompt] += 1; result.append(row)
+    return result
+
+
+def load_rows(path):
+    result = []
+    with Path(path).open() as f:
+        for line in f:
+            try: result.append(json.loads(line))
+            except json.JSONDecodeError: raise ValueError('training snapshot contains an incomplete JSON record')
+    return result
+
+
+def untie_head(model):
+    """Clone equal starting weights; the forward then actually uses lm_head."""
+    import torch
+    if not model.config.tie_word_embeddings: return
+    source = model.get_input_embeddings().weight
+    model.get_output_embeddings().weight = torch.nn.Parameter(source.detach().clone())
+    model.config.tie_word_embeddings = False
+    if model.get_output_embeddings().weight.data_ptr() == source.data_ptr():
+        raise ValueError('output head still aliases input embedding')
+
+
+def flash_attention(model):
+    import sys
+    import types
+    from kernels import get_kernel
+    module = sys.modules[type(model).__module__]
+    original_attention = module.eager_attention_forward
+    kernel = get_kernel('kernels-community/flash-attn2', revision=FLASH_REVISION)
+
+    def attention(layer, query, key, value, attention_mask=None, scaling=None, dropout=0., **kwargs):
+        if attention_mask is not None or query.shape[0] != 1 or query.shape[-2] != key.shape[-2]:
+            raise ValueError('Flash FTPO requires a single unpadded causal sequence')
+        key = module.repeat_kv(key, layer.num_key_value_groups)
+        value = module.repeat_kv(value, layer.num_key_value_groups)
+        window = (-1, -1) if layer.sliding_window is None else (layer.sliding_window - 1, 0)
+        output = kernel.flash_attn_func(query.transpose(1, 2), key.transpose(1, 2), value.transpose(1, 2),
+            dropout_p=dropout, softmax_scale=scaling, causal=True, window_size=window)
+        return output.transpose(1, 2), None
+
+    module.eager_attention_forward = attention
+    original_forward = model.forward
+
+    def forward(self, *args, **kwargs):
+        ids = kwargs.get('input_ids', args[0] if args else None)
+        mask = kwargs.get('attention_mask')
+        if ids is None or ids.shape[0] != 1: raise ValueError('unpadded microbatch must be one')
+        if mask is not None and (mask.shape != ids.shape or not bool(mask.all())):
+            raise ValueError('padding must be removed before the Flash forward')
+        kwargs['attention_mask'] = {'full_attention': None, 'sliding_attention': None}
+        kwargs['logits_to_keep'] = 1
+        kwargs['use_cache'] = False
+        return original_forward(*args, **kwargs)
+
+    model.forward = types.MethodType(forward, model)
+    return original_attention
+
+
+def attention_contract(model):
+    """Check fused full/sliding attention against an independent FP32 formula."""
+    import torch
+    import sys
+    from types import SimpleNamespace
+    module=sys.modules[type(model).__module__]
+    q=torch.randn(1,8,640,256,device='cuda',dtype=torch.bfloat16)
+    k=torch.randn(1,2,640,256,device='cuda',dtype=torch.bfloat16)
+    v=torch.randn_like(k);pos=torch.arange(640,device='cuda')
+    reports=[]
+    for window in [None,512]:
+        layer=SimpleNamespace(num_key_value_groups=4,sliding_window=window)
+        kk=module.repeat_kv(k,4);vv=module.repeat_kv(v,4)
+        allowed=pos[:,None]>=pos[None,:]
+        if window:allowed &= (pos[:,None]-pos[None,:])<window
+        scores=(q.float()@kk.float().transpose(-2,-1))*.0625
+        scores=scores.masked_fill(~allowed,float('-inf'))
+        expected=(scores.softmax(-1)@vv.float()).to(q.dtype)
+        actual,_=module.eager_attention_forward(layer,q,k,v,scaling=.0625,dropout=0.)
+        error=float((expected-actual).abs().max())
+        if not torch.allclose(actual,expected,atol=.015625,rtol=.02):
+            raise ValueError(f'FP32 attention formula mismatch, window={window}: {error}')
+        reports.append(dict(window=window,max_error=error))
+    return reports
+
+
+def model_and_tokenizer(path, *, rank=256, qualify=False):
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from peft import LoraConfig, get_peft_model
+    device = int(os.environ.get('LOCAL_RANK', '0')); torch.cuda.set_device(device)
+    model = AutoModelForCausalLM.from_pretrained(path, trust_remote_code=True, dtype=torch.bfloat16).to(device)
+    tok = AutoTokenizer.from_pretrained(path, trust_remote_code=True)
+    if (tok.bos_token_id, tok.eos_token_id, tok.pad_token_id) != (0, 1, 2):
+        raise ValueError('Spark token contract changed')
+    model.eval(); ids = (torch.arange(640, device=device)[None] % 5000) + 20
+    with torch.no_grad():
+        tied = model(ids, use_cache=False, logits_to_keep=1).logits.float() if qualify else None
+        untie_head(model)
+        untied = model(ids, use_cache=False, logits_to_keep=1).logits.float() if qualify else None
+    if qualify and not torch.equal(tied, untied): raise ValueError('untying changed initial logits')
+    flash_attention(model)
+    if qualify:
+        with torch.no_grad(): fast = model(ids).logits.float()
+        kl=float((fast.softmax(-1)*(fast.log_softmax(-1)-untied.log_softmax(-1))).sum(-1).mean())
+        # BF16 eager materializes rounded attention scores; Flash computes
+        # their softmax in a fused kernel. Absolute final-logit tolerance is
+        # not a sufficient attention contract after 28 layers.
+        primitives=attention_contract(model)
+        if kl>.01 or not torch.equal(fast.argmax(-1),untied.argmax(-1)):
+            raise ValueError(f'base attention distribution changed: KL={kl}')
+        error=dict(eager_bf16_max_logit_error=float((fast-untied).abs().max()),
+                   eager_bf16_kl=kl,greedy_token_equal=True,fp32_primitive_checks=primitives)
+    else: error = None
+    model = get_peft_model(model, LoraConfig(r=rank, lora_alpha=rank//2, lora_dropout=0., bias='none',
+        target_modules=TARGETS, task_type='CAUSAL_LM'))
+    model.config.use_cache = False
+    model.enable_input_require_grads()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
+    if any(p.requires_grad and 'lora_' not in n for n, p in model.named_parameters()):
+        raise ValueError('a base parameter became trainable')
+    return model, tok, error
+
+
+def trainer_class():
+    from antidoom.reference_ftpo_trainer import FTPOTrainer
+    class FastFTPO(FTPOTrainer):
+        def ftpo_collator(self, features):
+            import torch
+            if len(features) != 1: raise ValueError('microbatch=1 preserves exact unpadded attention')
+            f = features[0]; ids = torch.tensor([f['prompt_ids']], dtype=torch.long)
+            if ids.shape[1] + 1 > self.ftpo_max_length: raise ValueError('overlength pair; no truncation allowed')
+            chosen = torch.tensor([f['chosen_ids']], dtype=torch.long)
+            return dict(prompt_ids=ids, attention_mask=torch.ones_like(ids, dtype=torch.bool),
+                rejected_token_id=torch.tensor([f['rejected_token_id']]), chosen_ids=chosen,
+                chosen_mask=torch.ones_like(chosen, dtype=torch.bool))
+    return FastFTPO
+
+
+def dataset(rows, tok, max_examples, max_length):
+    from torch.utils.data import Dataset
+    from antidoom.ftpo_data import sample_rows, _regularise_chosen_examples, normalise_chosen_key
+    rows = unique_pairs([r for r in rows if valid_pair(r, vocab_size=len(tok), max_length=max_length)])
+    if len(rows) < 64: raise ValueError('too few valid unique training pairs')
+    keep = min(max_examples, int(len(rows)*.65))
+    rows = sample_rows(rows, max_train_examples=keep, rejected_strength=.3, min_chosen_tokens=1,
+                       seed=3407, source_balance_mode='sqrt')
+    examples = [dict(prompt_ids=r['context_token_ids'], rejected_token_id=r['rejected_token_id'],
+        chosen_ids=r['chosen_token_ids'], chosen_keys=[normalise_chosen_key(s) for s in r['multi_chosen_decoded']]) for r in rows]
+    examples = _regularise_chosen_examples(examples, .5, Counter())
+    class Tokens(Dataset):
+        max_seq_length = max_length
+        def __len__(self): return len(examples)
+        def __getitem__(self, index): return examples[index]
+    return Tokens(), dict(valid_pool=len(rows), train_examples=len(examples), max_length=max_length,
+                           mean_prefix_tokens=sum(len(x['prompt_ids']) for x in examples)/max(1,len(examples)))
+
+
+def qualify(args):
+    import torch
+    cls = trainer_class(); model, tok, error = model_and_tokenizer(args.model, qualify=True)
+    ids = (torch.arange(args.length, device='cuda')[None] % 5000) + 20
+    model.eval()
+    with torch.no_grad(): scores = model(input_ids=ids).logits[0, -1].float(); top = scores.topk(3).indices.tolist()
+    model.train(); model.zero_grad(set_to_none=True)
+    t = object.__new__(cls); t.ref_model=None; t.accelerator=None; t.is_peft_model=True
+    t.ftpo_pad_token_id=tok.pad_token_id; t.ftpo_max_length=32768
+    t._ftpo_stored_metrics={'train':defaultdict(list), 'eval':defaultdict(list)}
+    batch=t.ftpo_collator([dict(prompt_ids=ids[0].tolist(), rejected_token_id=top[0], chosen_ids=top[1:])])
+    torch.cuda.reset_peak_memory_stats(); start=time.monotonic()
+    loss=t.compute_loss(model,batch); loss.backward(); torch.cuda.synchronize()
+    head=[p.grad for n,p in model.named_parameters() if 'lm_head.lora_B' in n]
+    if not head or not all(g is not None and bool(g.abs().sum()>0) for g in head):
+        raise ValueError('head adapter did not receive gradients')
+    if not bool(torch.isfinite(loss)) or not all(bool(torch.isfinite(p.grad).all()) for p in model.parameters() if p.grad is not None):
+        raise ValueError('nonfinite full-length loss/gradient')
+    report=dict(qualified=True, prefix_tokens=args.length, loss=float(loss.detach()), head_gradients_nonzero=True,
+        initial_untying_logit_error=0., attention_evidence=error, seconds=time.monotonic()-start,
+        peak_allocated_gib=torch.cuda.max_memory_allocated()/2**30, reference='adapter disabled',
+        trainable_parameters=sum(p.numel() for p in model.parameters() if p.requires_grad))
+    write(args.output,report); print(json.dumps(report),flush=True)
+
+
+def train(args):
+    import torch
+    from antidoom.config import TrainConfig
+    from antidoom.ftpo_train import _make_dpo_config
+    from antidoom.reference_ftpo_trainer import ThresholdStop
+    rows=load_rows(args.data)
+    if any(r.get('base_sha256')!=BASE_SHA for r in rows): raise ValueError('pair/model identity mismatch')
+    model,tok,_=model_and_tokenizer(args.model)
+    data,info=dataset(rows,tok,args.examples,args.length)
+    world=int(os.environ.get('WORLD_SIZE','1'))
+    cfg=TrainConfig(model_name=args.model,output_dir=Path(args.output)/'checkpoints',max_seq_length=args.length,
+        batch_size=1,gradient_accumulation_steps=max(1,16//world),num_epochs=1,learning_rate=args.lr,
+        warmup_ratio=.1,bf16=True,optim='adamw_torch',weight_decay=.01)
+    config=_make_dpo_config(cfg); config.logging_steps=1; config.save_steps=25; config.save_total_limit=2
+    config.report_to=[]; config.ddp_find_unused_parameters=False
+    config.gradient_checkpointing_kwargs={'use_reentrant':False}
+    trainer=trainer_class()(model=model,ref_model=None,train_dataset=data,processing_class=tok,args=config)
+    trainer.model_accepts_loss_kwargs=False
+    trainer.lambda_mse=.4;trainer.lambda_mse_target=.05;trainer.tau_mse_target=.5;trainer.clip_epsilon_logits=2.
+    trainer.add_callback(ThresholdStop('chosen_win',args.stop_win,True))
+    if trainer.is_world_process_zero():
+        write(Path(args.output)/'TRAINING.json',dict(**info,world_size=world,effective_batch=world*cfg.gradient_accumulation_steps,
+            base_sha256=BASE_SHA,data_sha256=sha(args.data),learning_rate=args.lr,early_stopping_chosen_win=args.stop_win,
+            head_untied=True,last_logits_only=True,prompt_truncation=False,gradient_checkpointing=True))
+    trainer.train(); trainer.accelerator.wait_for_everyone()
+    if trainer.is_world_process_zero():
+        out=Path(args.output); base=trainer.accelerator.unwrap_model(trainer.model)
+        base.save_pretrained(out/'adapter');tok.save_pretrained(out/'adapter')
+        base.eval(); probe=torch.tensor([[0,20,21,22,23]],device=next(base.parameters()).device)
+        with torch.no_grad(): before=base(input_ids=probe).logits.float()
+        merged=base.merge_and_unload();merged.eval()
+        with torch.no_grad(): after=merged(input_ids=probe).logits.float()
+        err=float((before-after).abs().max())
+        if err>.15:raise ValueError(f'adapter/merged mismatch {err}')
+        if merged.config.tie_word_embeddings:raise ValueError('export would restore tied head')
+        merged.config.use_cache=True
+        merged.save_pretrained(out/'model',safe_serialization=True);tok.save_pretrained(out/'model')
+        from safetensors import safe_open
+        keys=[]
+        for f in (out/'model').glob('*.safetensors'):
+            with safe_open(f,framework='pt',device='cpu') as sf:keys.extend(sf.keys())
+        if 'lm_head.weight' not in keys:raise ValueError('export omitted untied head')
+        write(out/'DONE.json',dict(complete=True,steps=trainer.state.global_step,merge_max_logit_error=err,
+            head_untied=True,production_ready=False,requires_heldout_gate=True,model_sha256=sha(out/'model/model.safetensors')))
+    trainer.accelerator.wait_for_everyone()
+
+
+def main():
+    p=argparse.ArgumentParser();sp=p.add_subparsers(dest='command',required=True)
+    q=sp.add_parser('qualify');q.add_argument('--model',required=True);q.add_argument('--length',type=int,default=16384);q.add_argument('--output',required=True)
+    t=sp.add_parser('train');t.add_argument('--model',required=True);t.add_argument('--data',required=True);t.add_argument('--output',required=True)
+    t.add_argument('--examples',type=int,default=12000);t.add_argument('--length',type=int,default=32768)
+    t.add_argument('--lr',type=float,default=1.5e-5);t.add_argument('--stop-win',type=float,default=.35)
+    a=p.parse_args();globals()[a.command](a)
+
+
+if __name__=='__main__':main()
