@@ -52,6 +52,8 @@ def run(args):
         source={n:sha(Path(__file__).with_name(n)) for n in ('navital_adapter.py','navital_rerun.py')},
         envs=args.envs.split(','),data_admission_to_training=False,grader='unmodified upstream',
         task_selection='upstream cli.stratified',scoring='first attempt k=1, failures retained')
+    plan['http_retries']=0
+    plan['model_budget_and_decode_failures']='retained as failed tasks; reported separately from network/runtime failures'
     if (root/'PLAN.json').exists() and json.loads((root/'PLAN.json').read_text())!=plan:
         raise ValueError('refusing to mix different model/source/config runs')
     write(root/'PLAN.json',plan)
@@ -59,7 +61,9 @@ def run(args):
     def audited(*a,**kw):
         body=copy.deepcopy(a[2] if len(a)>2 else kw['body']);start=time.monotonic()
         try:
-            result=transport(*a,**kw)
+            # Repeating an identical greedy request after a decoder/parser
+            # error does not add an independent benchmark attempt.
+            result=transport(*a,retries=0,**kw)
             if hasattr(tls,'wire'):tls.wire.append(dict(request=body,response=result,seconds=time.monotonic()-start))
             return result
         except Exception as e:
@@ -88,7 +92,12 @@ def run(args):
         except Exception as e:
             error=f'{type(e).__name__}: {e}'
             agent.meta={**getattr(agent,'meta',{}),'error':error}
-        score=env.grade(env.task,submission);score.meta=dict(getattr(agent,'meta',{}))
+        metadata=dict(getattr(agent,'meta',{}));message=error or metadata.get('error') or ''
+        if 'exceeds the available context' in message or 'exceed_context_size_error' in message:
+            metadata.update(context_exhausted=True,context_error=message,error=None);error=None
+        elif 'Failed to parse tool call arguments as JSON' in message:
+            metadata.update(model_protocol_failure=True,protocol_error=message,error=None);error=None
+        score=env.grade(env.task,submission);score.meta=metadata
         item=dict(environment=name,id=tid,score=score.to_dict(),submission=submission,
             transcript=agent.transcript,wire=tls.wire if args.arm=='baseline' else agent.wire,
             world_calls=env.world.calls,seconds=time.monotonic()-begin,error=error)
@@ -106,6 +115,8 @@ def run(args):
         report=dict(arm=args.arm,model=args.model,model_sha256=args.model_sha256,
             completed=len(all_scores),expected=len(jobs),passed=sum(x['solved'] for x in all_scores),
             errors=sum(bool(x.get('meta',{}).get('error')) for x in all_scores),
+            context_failures=sum(bool(x.get('meta',{}).get('context_exhausted')) for x in all_scores),
+            protocol_failures=sum(bool(x.get('meta',{}).get('model_protocol_failure')) for x in all_scores),
             by_environment=groups,complete=len(all_scores)==len(jobs),updated_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()))
         write(root/'SUMMARY.json',report);return report
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
