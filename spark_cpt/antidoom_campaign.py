@@ -17,7 +17,7 @@ import tarfile
 import time
 
 from spark_cpt.antidoom_artifacts import Objects
-from spark_cpt.antidoom_repair import fingerprint,load_rows,sha,unique_pairs,valid_pair,write
+from spark_cpt.antidoom_repair import fingerprint,load_rows,sha,unique_pairs,valid_pair,write,jsonl_snapshot
 from spark_cpt.antidoom_eval import gate
 
 PY='/opt/ad/bin/python'
@@ -80,7 +80,7 @@ def worker(c):
     out.mkdir(parents=True,exist_ok=True);proc=None;backup=None;adopt=c.get('adopt_unit')
     request=None
     try:
-        if not adopt:
+        if not adopt and not c.get('skip_mining',False):
             command=[PY,'-u','-m','spark_cpt.antidoom_mine','mine','--model',c['model'],
                 '--model-sha256',c['model_sha256'],'--output',str(out),'--worker',str(i),
                 '--workers',str(c['workers']),'--target','6000','--cap',str(c.get('mining_cap',16384))]
@@ -165,9 +165,7 @@ def controller(c):
         for i in range(c['workers']):
             data=obj.get(f'worker-{i}/pairs.jsonl',optional=True)
             if data:
-                for line in data.decode().splitlines():
-                    try:rows.append(json.loads(line))
-                    except json.JSONDecodeError:raise ValueError('remote snapshot contains partial JSON')
+                rows+=jsonl_snapshot(data)
         return clean(rows)
     try:
         obj.put('CONTROL.json',json.dumps(dict(phase='collect',model_sha256=c['model_sha256'])).encode())
@@ -184,9 +182,10 @@ def controller(c):
             if decision['passed']:candidates.append(dict(name=pilot_name,model=pilot/'model',summary=result))
             export(obj,pilot_name,pilot)
         # Reuse the old cap failures to find later loops and verified closures.
-        late=start([PY,'-u','-m','spark_cpt.antidoom_mine','mine','--model',c['model'],
-            '--model-sha256',c['model_sha256'],'--input',c['legacy_generations'],
-            '--output',str(root/'late'),'--worker','0','--workers','1','--target','4000'],root/'late.log')
+        if time.time()<c['collection_deadline']:
+            late=start([PY,'-u','-m','spark_cpt.antidoom_mine','mine','--model',c['model'],
+                '--model-sha256',c['model_sha256'],'--input',c['legacy_generations'],
+                '--output',str(root/'late'),'--worker','0','--workers','1','--target','4000'],root/'late.log')
         while time.time()<c['collection_deadline']:
             rows=gather();counts=Counter(r.get('kind') for r in rows)
             state=dict(phase='collect',pairs=len(rows),target=c['pair_target'],kinds=dict(counts),updated_utc=time.time())

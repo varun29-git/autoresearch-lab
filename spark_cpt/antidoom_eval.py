@@ -14,7 +14,7 @@ import tempfile
 import time
 import unicodedata
 
-from spark_cpt.antidoom_repair import fingerprint, sha, write
+from spark_cpt.antidoom_repair import fingerprint, sha, write, load_rows
 from spark_cpt.antidoom_mine import engine,close_engine,numeric_answer
 
 
@@ -88,7 +88,7 @@ def run(args):
     from transformers import AutoTokenizer
     from vllm import SamplingParams
     from antidoom.repetition import find_inner_repetition
-    rows=[json.loads(x) for x in Path(args.prompts).read_text().splitlines()]
+    rows=load_rows(args.prompts)
     root=Path(args.output);root.mkdir(parents=True,exist_ok=True)
     tok=AutoTokenizer.from_pretrained(args.model,trust_remote_code=True);llm=engine(args.model)
     start=time.monotonic();results=[];prefixes={}

@@ -1,8 +1,14 @@
 import unittest
+import json
+from spark_cpt.antidoom_repair import jsonl_snapshot
 from spark_cpt.antidoom_repair import alternatives,partition,valid_pair,unique_pairs,distinct_alternatives,task_fingerprint,limit_closures,reasoning_loop_pair
 
 
 class AntiDoomTests(unittest.TestCase):
+    def test_jsonl_keeps_unicode_line_separators_inside_prompts(self):
+        rows=[{'prompt':'a\u2028b\u2029c\x85d'},{'prompt':'next record'}]
+        raw='\n'.join(json.dumps(r,ensure_ascii=False) for r in rows)+'\n'
+        self.assertEqual(jsonl_snapshot(raw.encode()),rows)
     def test_conditional_filter_survives_extreme_logprobs(self):
         self.assertEqual(alternatives({1:0.,2:-800.,3:-2000.},1,temperature=.01,min_p=.01),[2])
         self.assertEqual(alternatives({1:0.,2:-8.,3:-20.},1,temperature=1.,min_p=.01),[2])

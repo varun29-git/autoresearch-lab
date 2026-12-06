@@ -146,6 +146,12 @@ def load_rows(path):
     return result
 
 
+def jsonl_snapshot(data):
+    # str.splitlines() also splits U+0085/U+2028/U+2029 inside valid JSON
+    # strings. JSONL records are framed by literal LF bytes only.
+    return [json.loads(line) for line in data.decode('utf-8').split('\n') if line.strip()]
+
+
 def untie_head(model):
     """Clone equal starting weights; the forward then actually uses lm_head."""
     import torch
