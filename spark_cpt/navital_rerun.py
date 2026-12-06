@@ -53,6 +53,7 @@ def run(args):
         envs=args.envs.split(','),data_admission_to_training=False,grader='unmodified upstream',
         task_selection='upstream cli.stratified',scoring='first attempt k=1, failures retained')
     plan['http_retries']=0
+    plan['retain_serving_errors']=args.retain_serving_errors
     plan['model_budget_and_decode_failures']='retained as failed tasks; reported separately from network/runtime failures'
     if (root/'PLAN.json').exists() and json.loads((root/'PLAN.json').read_text())!=plan:
         raise ValueError('refusing to mix different model/source/config runs')
@@ -127,7 +128,8 @@ def run(args):
                 id=item['id'],solved=item['score']['solved'],seconds=item['seconds'],
                 completed=report['completed'],passed=report['passed'],error=item['score']['meta'].get('error'))),flush=True)
     report=progress()
-    if report['errors']:raise RuntimeError('infrastructure errors retained; run is not a clean model score')
+    if report['errors'] and not args.retain_serving_errors:
+        raise RuntimeError('infrastructure errors retained; run is not a clean model score')
     print(json.dumps(report),flush=True)
 
 
@@ -136,6 +138,7 @@ def main():
     p.add_argument('--base',required=True);p.add_argument('--model',required=True);p.add_argument('--model-sha256',required=True)
     p.add_argument('--arm',choices=['baseline','corrected'],required=True);p.add_argument('--sample',type=int,default=20)
     p.add_argument('--workers',type=int,default=8);p.add_argument('--max-tokens',type=int,default=4096)
+    p.add_argument('--retain-serving-errors',action='store_true',help='Complete the deployment evaluation; retain serving failures as failed tasks with explicit error counts')
     p.add_argument('--envs',default='upi,gst,form,form_multidoc,support,trip');run(p.parse_args())
 
 
