@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 import time
 
-from spark_cpt.antidoom_repair import BASE_SHA, alternatives, fingerprint, partition, sha, write, reasoning_loop_pair, load_rows
+from spark_cpt.antidoom_repair import BASE_SHA, alternatives, fingerprint, partition, sha, write, reasoning_loop_pair, load_rows, jsonl_snapshot
 
 
 def append(path, row):
@@ -27,12 +27,11 @@ def append(path, row):
 
 def read_complete(path):
     if not Path(path).exists():return []
-    rows=[]
-    with Path(path).open() as f:
-        for line in f:
-            try:rows.append(json.loads(line))
-            except json.JSONDecodeError:continue
-    return rows
+    data=Path(path).read_bytes()
+    # Trim before decoding: a writer can be halfway through a multi-byte UTF-8
+    # character as well as halfway through a JSON record.
+    if not data.endswith(b'\n'):data=data[:data.rfind(b'\n')+1]
+    return jsonl_snapshot(data)
 
 
 def engine(model, seqs=64):

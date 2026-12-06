@@ -1,5 +1,7 @@
 import unittest
 import json
+from pathlib import Path
+import tempfile
 from spark_cpt.antidoom_repair import jsonl_snapshot
 from spark_cpt.antidoom_repair import alternatives,partition,valid_pair,unique_pairs,distinct_alternatives,task_fingerprint,limit_closures,reasoning_loop_pair
 
@@ -9,6 +11,12 @@ class AntiDoomTests(unittest.TestCase):
         rows=[{'prompt':'a\u2028b\u2029c\x85d'},{'prompt':'next record'}]
         raw='\n'.join(json.dumps(r,ensure_ascii=False) for r in rows)+'\n'
         self.assertEqual(jsonl_snapshot(raw.encode()),rows)
+
+    def test_live_jsonl_reader_waits_for_partial_utf8_tail(self):
+        from spark_cpt.antidoom_mine import read_complete
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'live.jsonl';p.write_bytes(b'{"ok":true}\n{"text":"\xe2\x80')
+            self.assertEqual(read_complete(p),[{'ok':True}])
     def test_conditional_filter_survives_extreme_logprobs(self):
         self.assertEqual(alternatives({1:0.,2:-800.,3:-2000.},1,temperature=.01,min_p=.01),[2])
         self.assertEqual(alternatives({1:0.,2:-8.,3:-20.},1,temperature=1.,min_p=.01),[2])
