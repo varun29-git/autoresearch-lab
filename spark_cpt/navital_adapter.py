@@ -126,6 +126,7 @@ class CorrectedAgent:
             parameters=object_schema({'submission':self.schema},['submission'])))
         repeats=Counter();force_final=False;no_calls=0
         for turn in range(self.max_turns+1):
+            if turn==self.max_turns:self.meta['turns_exhausted']=True
             forced=force_final or turn==self.max_turns
             tools=[final] if forced else copy.deepcopy(obs['tools'])+([final] if turn else [])
             if not tools:raise ValueError('initial task has no tools')
@@ -153,7 +154,9 @@ class CorrectedAgent:
                 raw=call['function'].get('arguments','{}')
                 try:args=json.loads(raw) if isinstance(raw,str) else raw
                 except ValueError:args=None
-                if name==FINAL_TOOL:
+                if name not in {t['function']['name'] for t in tools}:
+                    result={'error':'Tool is not available in this turn.'}
+                elif name==FINAL_TOOL:
                     self.meta['terminal_attempts']+=1
                     problem=schema_problem(args,final['function']['parameters'])
                     if problem is None:terminal=args['submission']
