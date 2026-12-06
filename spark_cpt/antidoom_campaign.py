@@ -196,6 +196,16 @@ def controller(c):
         stop(late);late=None
         rows=gather()
         if len(rows)<c['minimum_main_pairs']:raise RuntimeError('insufficient corrected data before collection deadline')
+        # All collectors' rollouts remain useful, including collectors started
+        # before the positive-selection correction. Seal and relabel centrally
+        # so every optimizer sees the exact same published selection policy.
+        raw_path=root/'main-raw.jsonl';sealed_rows(raw_path,rows)
+        write(root/'CAMPAIGN.json',dict(phase='relabel-before-main-training',input_pairs=len(rows),updated_utc=time.time()))
+        job([PY,'-u','-m','spark_cpt.antidoom_mine','relabel','--model',c['model'],
+            '--model-sha256',c['model_sha256'],'--input',str(raw_path),
+            '--output',str(root/'relabel-final')],root/'relabel-final.log',2400)
+        rows=load_rows(root/'relabel-final/pairs.jsonl')
+        if len(rows)<c['minimum_main_pairs']:raise RuntimeError('too few pairs after consistent relabeling')
         path=root/'main-data.jsonl';data_sha=sealed_rows(path,rows);obj.put_file('training/main.jsonl',path)
         variants=c['variants']
         control=dict(phase='fit_variants',model_sha256=c['model_sha256'],data_sha256=data_sha,variants=variants)

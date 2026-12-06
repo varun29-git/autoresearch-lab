@@ -12,11 +12,12 @@ from fractions import Fraction
 import gc
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import time
 
-from spark_cpt.antidoom_repair import BASE_SHA, alternatives, fingerprint, partition, sha, write, reasoning_loop_pair
+from spark_cpt.antidoom_repair import BASE_SHA, alternatives, fingerprint, partition, sha, write, reasoning_loop_pair, load_rows
 
 
 def append(path, row):
@@ -55,6 +56,7 @@ def close_engine(llm):
 
 def score(llm, tok, candidates):
     from vllm import SamplingParams
+    from antidoom.sampling import select_chosen_tokens
     if not candidates:return []
     params=SamplingParams(temperature=0,max_tokens=1,logprobs=50,skip_special_tokens=False)
     outputs=llm.generate([dict(prompt_token_ids=x['context_token_ids']) for x in candidates],params,use_tqdm=False)
@@ -67,19 +69,30 @@ def score(llm, tok, candidates):
         context=tok.decode(item['context_token_ids'],skip_special_tokens=False)
         if not reasoning_loop_pair(dict(item,context_with_chat_template=context)):continue
         if '\ufffd' in context[-32:] or '\ufffd' in tok.decode([bad]):continue
-        # The alternative distribution is deliberately independent of the
-        # near-greedy temperature used to elicit the original failure.
-        good=alternatives(lp,bad,temperature=1.,min_p=.01,limit=50)
-        good=[i for i in good if i not in special and '\ufffd' not in tok.decode([i])
-              and any(c.isalnum() for c in tok.decode([i]))
-              and tok.decode([i]).strip().casefold()!=tok.decode([bad]).strip().casefold()][:20]
+        # Reuse Liquid's rare-alternative selector, not a highest-probability
+        # word-only substitute. Remove the loser first and shift in log space
+        # to keep upstream exponentiation stable at temperature 1. Punctuation
+        # and </think> remain eligible; conversation-boundary IDs do not.
+        allowed=[i for i in lp if i!=bad and math.isfinite(lp[i]) and i not in special and '\ufffd' not in tok.decode([i])
+                 and tok.decode([i]).strip()
+                 and (not (tok.convert_ids_to_tokens(i).startswith('<') and tok.convert_ids_to_tokens(i).endswith('>'))
+                      or tok.convert_ids_to_tokens(i)=='</think>')
+                 and tok.decode([i]).strip().casefold()!=tok.decode([bad]).strip().casefold()]
+        if not allowed:continue
+        best=max(lp[i] for i in allowed)
+        raw_to_id={tok.convert_ids_to_tokens(i):i for i in allowed}
+        raw,_=select_chosen_tokens([(t,lp[i]-best) for t,i in raw_to_id.items()],
+            rejected_token=tok.convert_ids_to_tokens(bad),temperature=1.,min_p=None,top_k=50,
+            max_tokens=20,min_decoded_chars=1,require_alnum=False)
+        good=[raw_to_id[t] for t in raw]
         if not good:continue
-        rows.append(dict(**item,chosen_token_ids=good,
+        rows.append(dict(item,chosen_token_ids=good,
             multi_chosen_decoded=[tok.decode([i],skip_special_tokens=False) for i in good],
             rejected_decoded=tok.decode([bad],skip_special_tokens=False),
             context_with_chat_template=context,
             rejected_logprob=lp[bad],chosen_logprobs=[lp[i] for i in good],
-            alternative_temperature=1.,base_sha256=BASE_SHA))
+            alternative_temperature=1.,candidate_selection='liquid-rare-alternatives-stable-t1-v1',
+            raw_top_logprobs=lp,base_sha256=BASE_SHA))
     return rows
 
 
@@ -337,12 +350,39 @@ def anchors(args):
     finally:close_engine(llm)
 
 
+def relabel(args):
+    """Recompute all loop positives under the frozen, checksum-bound base."""
+    from transformers import AutoTokenizer
+    if sha(Path(args.model)/'model.safetensors')!=BASE_SHA:raise ValueError('wrong base weights')
+    root=Path(args.output);root.mkdir(parents=True,exist_ok=True)
+    if (root/'DONE.json').exists():
+        done=json.loads((root/'DONE.json').read_text())
+        if done.get('input_sha256')!=sha(args.input):raise ValueError('relabel input changed')
+        return
+    if (root/'pairs.jsonl').exists():raise ValueError('partial relabel output exists; preserve it and use a fresh output path')
+    rows=load_rows(args.input);tok=AutoTokenizer.from_pretrained(args.model,trust_remote_code=True)
+    llm=engine(args.model);count=0
+    try:
+        for start in range(0,len(rows),64):
+            batch=[]
+            for row in rows[start:start+64]:
+                if row.get('base_sha256')!=BASE_SHA:raise ValueError('relabel base mismatch')
+                if row.get('kind')=='repetition':
+                    if reasoning_loop_pair(row):batch.append(row)
+                else:append(root/'pairs.jsonl',row);count+=1
+            for row in score(llm,tok,batch):append(root/'pairs.jsonl',row);count+=1
+            write(root/'PROGRESS.json',dict(scored=min(start+64,len(rows)),input_rows=len(rows),pairs=count))
+        write(root/'DONE.json',dict(complete=True,pairs=count,input_sha256=sha(args.input),
+            selection='liquid-rare-alternatives-stable-t1-v1',base_sha256=BASE_SHA))
+    finally:close_engine(llm)
+
+
 def main():
     p=argparse.ArgumentParser();s=p.add_subparsers(dest='command',required=True)
-    for name in ['mine','rescore','anchors']:
+    for name in ['mine','rescore','anchors','relabel']:
         q=s.add_parser(name);q.add_argument('--model',required=True);q.add_argument('--output',required=True)
         q.add_argument('--model-sha256',required=True)
-        if name in ['rescore','anchors']:q.add_argument('--input',required=True)
+        if name in ['rescore','anchors','relabel']:q.add_argument('--input',required=True)
         else:
             q.add_argument('--worker',type=int,required=True);q.add_argument('--workers',type=int,required=True)
             q.add_argument('--target',type=int,default=6000);q.add_argument('--cap',type=int,default=16384)
