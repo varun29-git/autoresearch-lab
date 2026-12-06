@@ -4,4 +4,6 @@ This standalone repository is the Terminus Stack 4 production handoff. Start wit
 
 The human launches and stops paid GPU campaigns. Local code, configuration generation, review, and CPU tests do not authorize starting a cloud VM or training sweep. No source corpora, token shards, evaluation records, checkpoints, credentials, or generated trial results belong in Git. Keep production manifests, data, run configs, reports, and checkpoints outside this repository. Do not claim 32-GPU throughput, token-budget feasibility, dense-to-QAT transfer, or production quality before measuring them on the intended H100 NVL/PCIe cluster.
 
+The user prohibits H100 use. Never start, resume, or use H100 GPU machines; this overrides the historical H100 campaign examples in this repository.
+
 Make small reviewable commits, run relevant tests, and push completed milestones. Document unrun native-GPU checks honestly. Never rewrite published history.
