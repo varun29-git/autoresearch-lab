@@ -1,5 +1,5 @@
 import unittest
-from spark_cpt.antidoom_repair import alternatives,partition,valid_pair,unique_pairs,distinct_alternatives,task_fingerprint,limit_closures
+from spark_cpt.antidoom_repair import alternatives,partition,valid_pair,unique_pairs,distinct_alternatives,task_fingerprint,limit_closures,reasoning_loop_pair
 
 
 class AntiDoomTests(unittest.TestCase):
@@ -34,6 +34,13 @@ class AntiDoomTests(unittest.TestCase):
         result=limit_closures(rows)
         self.assertEqual(sum(r['kind']=='verified_closure' for r in result),5)
         self.assertEqual(sum(r['kind']=='repetition' for r in result),20)
+
+    def test_code_literals_and_final_answers_are_not_thinking_negatives(self):
+        make=lambda text:dict(kind='repetition',context_with_chat_template=text)
+        self.assertTrue(reasoning_loop_pair(make('<think>Wait. Wait.')))
+        self.assertFalse(reasoning_loop_pair(make('<think>Example:\n```python\nx="000000000000000"')))
+        self.assertFalse(reasoning_loop_pair(make('<think>Done.</think>```python\n')))
+        self.assertTrue(reasoning_loop_pair(dict(kind='reference_anchor')))
 
     def test_gate_rejects_faster_but_less_correct_model(self):
         from spark_cpt.antidoom_eval import gate

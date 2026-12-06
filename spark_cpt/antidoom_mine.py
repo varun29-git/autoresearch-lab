@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 import time
 
-from spark_cpt.antidoom_repair import BASE_SHA, alternatives, fingerprint, partition, sha, write
+from spark_cpt.antidoom_repair import BASE_SHA, alternatives, fingerprint, partition, sha, write, reasoning_loop_pair
 
 
 def append(path, row):
@@ -65,6 +65,7 @@ def score(llm, tok, candidates):
         bad=item['rejected_token_id']
         if bad not in lp or lp[bad]<max(lp.values())-5:continue
         context=tok.decode(item['context_token_ids'],skip_special_tokens=False)
+        if not reasoning_loop_pair(dict(item,context_with_chat_template=context)):continue
         if '\ufffd' in context[-32:] or '\ufffd' in tok.decode([bad]):continue
         # The alternative distribution is deliberately independent of the
         # near-greedy temperature used to elicit the original failure.

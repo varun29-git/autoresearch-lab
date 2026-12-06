@@ -96,6 +96,15 @@ def distinct_alternatives(row):
     return result
 
 
+def reasoning_loop_pair(row):
+    """Protect final answers and ambiguous structured/code repetitions."""
+    if row.get('kind')!='repetition':return True
+    context=row.get('context_with_chat_template','')
+    if '<think>' not in context:return False
+    thinking=context.rsplit('<think>',1)[-1]
+    return '</think>' not in thinking and thinking.count('```')%2==0
+
+
 def limit_closures(rows):
     budget=sum(r.get('kind')!='verified_closure' for r in rows)//4
     result=[]
@@ -307,7 +316,8 @@ def trainer_class():
 def dataset(rows, tok, max_examples, max_length):
     from datasets import Dataset
     from antidoom.ftpo_data import sample_rows, _regularise_chosen_examples, normalise_chosen_key
-    cleaned=[distinct_alternatives(r) for r in rows]
+    ambiguous=sum(not reasoning_loop_pair(r) for r in rows)
+    cleaned=[distinct_alternatives(r) for r in rows if reasoning_loop_pair(r)]
     rows = unique_pairs([r for r in cleaned if r is not None and valid_pair(r, vocab_size=len(tok), max_length=max_length)])
     # A global preference for closing must not dominate localized loop repair.
     rows=limit_anchors(limit_closures(rows))
@@ -344,6 +354,7 @@ def dataset(rows, tok, max_examples, max_length):
     data=Dataset.from_list(examples)
     data.max_seq_length=max_length
     return data, dict(valid_pool=pool_count, sampled_rows=len(rows), train_examples=len(examples), max_length=max_length,
+                           excluded_ambiguous_loop_rows=ambiguous,
                            train_kinds=dict(Counter(r.get('kind','unknown') for r in rows)),
                            train_sources=dict(Counter(r.get('source_task','unknown') for r in rows)),
                            mean_prefix_tokens=sum(len(x['prompt_ids']) for x in examples)/max(1,len(examples)))
