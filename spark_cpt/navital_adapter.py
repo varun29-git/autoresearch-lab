@@ -140,7 +140,10 @@ class CorrectedAgent:
             body=dict(model=self.model,messages=messages,temperature=0,top_k=0,max_tokens=self.max_tokens,
                 reasoning_format='none',response_format=dict(type='json_schema',json_schema=dict(
                     name='agent_action',strict=True,schema=decision_schema)))
-            response=post(self.base,body)
+            try:response=post(self.base,body)
+            except Exception as error:
+                self.wire.append(dict(request=copy.deepcopy(body),error=str(error),error_type=type(error).__name__))
+                raise
             self.wire.append(dict(request=copy.deepcopy(body),response=response))
             self.meta['turns']+=1
             usage=response.get('usage',{});self.meta['tokens']+=usage.get('total_tokens',0)

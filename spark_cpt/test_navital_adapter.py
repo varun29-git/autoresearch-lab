@@ -61,5 +61,16 @@ class NavitalAdapterTests(unittest.TestCase):
         self.assertIsNotNone(schema_problem(dict(status='refuse_privacy',actions=[],decision='refuse_privacy',
             reason='not_owner',reply='Cannot share another customer address.'),schema))
 
+    def test_failed_requests_are_preserved_without_hidden_retries(self):
+        observation=dict(prompt='Complete the job.',tools=[dict(type='function',
+            function=dict(name='lookup',parameters={'type':'object'}))])
+        agent=CorrectedAgent('http://unused','test','form')
+        with patch('spark_cpt.navital_adapter.post',side_effect=RuntimeError('HTTP 400 context exceeded')) as send:
+            with self.assertRaises(RuntimeError):agent.solve(observation,lambda *_:None)
+        self.assertEqual(send.call_count,1)
+        self.assertEqual(len(agent.wire),1)
+        self.assertIn('HTTP 400',agent.wire[0]['error'])
+        self.assertEqual(agent.wire[0]['request']['response_format']['type'],'json_schema')
+
 
 if __name__=='__main__':unittest.main()
