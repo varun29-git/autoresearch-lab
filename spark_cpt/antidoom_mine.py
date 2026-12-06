@@ -35,6 +35,10 @@ def read_complete(path):
 
 
 def engine(model, seqs=64):
+    # Direct systemd invocation does not activate the venv. FlashInfer's JIT
+    # needs both ninja and a compiler matching the installed CUDA 13 runtime.
+    os.environ['PATH']='/opt/ad/bin:/usr/local/cuda-13.0/bin:'+os.environ.get('PATH','')
+    if Path('/usr/local/cuda-13.0/bin/nvcc').exists():os.environ['CUDA_HOME']='/usr/local/cuda-13.0'
     from vllm import LLM
     return LLM(model=model,dtype='bfloat16',trust_remote_code=True,max_model_len=32768,
         gpu_memory_utilization=.82,enable_prefix_caching=True,max_num_seqs=seqs,
@@ -60,15 +64,19 @@ def score(llm, tok, candidates):
         lp={int(i):float(x.logprob) for i,x in piece.logprobs[0].items()}
         bad=item['rejected_token_id']
         if bad not in lp or lp[bad]<max(lp.values())-5:continue
+        context=tok.decode(item['context_token_ids'],skip_special_tokens=False)
+        if '\ufffd' in context[-32:] or '\ufffd' in tok.decode([bad]):continue
         # The alternative distribution is deliberately independent of the
         # near-greedy temperature used to elicit the original failure.
         good=alternatives(lp,bad,temperature=1.,min_p=.01,limit=50)
-        good=[i for i in good if i not in special and any(c.isalnum() for c in tok.decode([i]))][:20]
+        good=[i for i in good if i not in special and '\ufffd' not in tok.decode([i])
+              and any(c.isalnum() for c in tok.decode([i]))
+              and tok.decode([i]).strip().casefold()!=tok.decode([bad]).strip().casefold()][:20]
         if not good:continue
         rows.append(dict(**item,chosen_token_ids=good,
             multi_chosen_decoded=[tok.decode([i],skip_special_tokens=False) for i in good],
             rejected_decoded=tok.decode([bad],skip_special_tokens=False),
-            context_with_chat_template=tok.decode(item['context_token_ids'],skip_special_tokens=False),
+            context_with_chat_template=context,
             rejected_logprob=lp[bad],chosen_logprobs=[lp[i] for i in good],
             alternative_temperature=1.,base_sha256=BASE_SHA))
     return rows
@@ -78,7 +86,8 @@ def candidate(state, tok):
     from antidoom.tokens import TokenState
     from antidoom.repetition import find_inner_repetition
     from antidoom.generate import select_rejected_token_index_token_aware
-    tokens=TokenState('');tokens.append(tok.convert_ids_to_tokens(state['ids']),{})
+    tokens=state.setdefault('_token_state',TokenState(''))
+    tokens.append(tok.convert_ids_to_tokens(state['ids'][len(tokens.token_strings):]),{})
     detected,hit=find_inner_repetition(tokens.text,min_repeats=4,max_period=4096,
         min_period=1,min_total_repeated=60,sample_len=16,sample_interval=128)
     if not detected:return None
@@ -120,7 +129,7 @@ def verified_closures(llm,tok,states,golds):
     close=tok.convert_tokens_to_ids('</think>');work=[]
     for s in states:
         gold=golds.get(s['fingerprint'])
-        if gold is None or len(s['ids'])<4096:continue
+        if gold is None or len(s['ids'])<16384:continue
         cut=min(2048,len(s['ids'])-1)
         if close in s['ids'][:cut] or s['ids'][cut]==close:continue
         work.append((s,cut,gold))
@@ -185,6 +194,22 @@ def mine(args):
     llm=engine(args.model);start=time.monotonic();chunk=512
     def batches():
         batch=[]
+        if args.input:
+            suffix='\n\nThink through the problem step by step, then respond with your final answer as "Answer: <your answer>".'
+            for row in read_complete(args.input):
+                if row.get('finish_reason')!='length' or row.get('status')!='no_loop':continue
+                users=[m['content'] for m in row.get('messages',[]) if m.get('role')=='user']
+                if not users:continue
+                raw=users[-1].removesuffix(suffix);fp=fingerprint(raw)
+                if fp in done or partition(raw)!='train':continue
+                ids=tok.encode(row['prompt'],add_special_tokens=False)
+                generated=tok.encode(row['generation'],add_special_tokens=False)
+                if len(ids)+args.cap>32768 or len(generated)>=args.cap:continue
+                batch.append(dict(prompt_ids=ids,ids=generated,raw_prompt=raw,fingerprint=fp,mode='high',
+                    source=row.get('source_task','legacy_late'),sample_id=row.get('source_sample_id')))
+                if len(batch)>=128:yield batch;batch=[]
+            if batch:yield batch
+            return
         for record in iter_raw_prompts(cfg):
             raw=record.raw_prompt;fp=fingerprint(raw)
             if int(fp[8:16],16)%args.workers!=args.worker or fp in done or partition(raw)!='train':continue
@@ -230,7 +255,7 @@ def mine(args):
                 # Finish the current chunk, preserving unfinished requests for
                 # future replay, before yielding the GPU to training.
                 if (root/'STOP').exists():
-                    write(root/'UNFINISHED.json',active);active=[]
+                    write(root/'UNFINISHED.json',[{k:v for k,v in s.items() if not k.startswith('_')} for s in active]);active=[]
             for row in verified_closures(llm,tok,capped,golds):append(root/'pairs.jsonl',row);pairs+=1
             if pairs>=args.target:break
         write(root/'DONE.json',dict(complete=True,pairs=pairs,statuses=dict(counts),stopped=(root/'STOP').exists()))
@@ -241,11 +266,13 @@ def main():
     p=argparse.ArgumentParser();s=p.add_subparsers(dest='command',required=True)
     for name in ['mine','rescore']:
         q=s.add_parser(name);q.add_argument('--model',required=True);q.add_argument('--output',required=True)
+        q.add_argument('--model-sha256',required=True)
         if name=='rescore':q.add_argument('--input',required=True)
         else:
             q.add_argument('--worker',type=int,required=True);q.add_argument('--workers',type=int,required=True)
             q.add_argument('--target',type=int,default=6000);q.add_argument('--cap',type=int,default=16384)
-    args=p.parse_args();globals()[args.command](args)
+            q.add_argument('--input',help='Continue checkpoint-matched capped legacy generations instead of regenerating their prefixes')
+    args=p.parse_args();global BASE_SHA;BASE_SHA=args.model_sha256;globals()[args.command](args)
 
 
 if __name__=='__main__':main()

@@ -1,5 +1,5 @@
 import unittest
-from spark_cpt.antidoom_repair import alternatives,partition,valid_pair,unique_pairs
+from spark_cpt.antidoom_repair import alternatives,partition,valid_pair,unique_pairs,distinct_alternatives
 
 
 class AntiDoomTests(unittest.TestCase):
@@ -18,6 +18,23 @@ class AntiDoomTests(unittest.TestCase):
         row=dict(context_token_ids=[0,4,11],rejected_token_id=12,prompt_fingerprint='same')
         self.assertEqual(len(unique_pairs([row,row])),1)
         self.assertEqual(partition('a  prompt'),partition('a prompt'))
+
+    def test_surface_variants_of_loop_are_not_positive_labels(self):
+        row=dict(rejected_decoded='Wait',chosen_token_ids=[3,4,5],
+                 multi_chosen_decoded=[' wait','WAIT','Therefore'],chosen_logprobs=[-1,-2,-3])
+        result=distinct_alternatives(row)
+        self.assertEqual(result['chosen_token_ids'],[5])
+        self.assertEqual(result['chosen_logprobs'],[-3])
+        self.assertEqual(row['chosen_token_ids'],[3,4,5])
+
+    def test_gate_rejects_faster_but_less_correct_model(self):
+        from spark_cpt.antidoom_eval import gate
+        base=dict(complete=True,tasks=64,errors=0,correct=40,loops=12,capped=20,
+                  by_kind={'math':{'correct':40}},by_mode={'off':{'correct':16}})
+        good={**base,'correct':41,'loops':0,'capped':1,'by_kind':{'math':{'correct':41}}}
+        self.assertTrue(gate(base,good)['passed'])
+        self.assertFalse(gate(base,{**good,'correct':39})['passed'])
+        self.assertFalse(gate(base,{**good,'by_mode':{'off':{'correct':15}}})['passed'])
 
 
 if __name__=='__main__':unittest.main()

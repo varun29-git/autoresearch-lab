@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -18,7 +19,7 @@ from pathlib import Path
 import random
 import time
 
-BASE_SHA = '428f04df18b5ee623fcd9a733e87204672673a7f8068c7b991919524f114e558'
+BASE_SHA = None  # Supplied by the external run manifest, never inferred from a path.
 TARGETS = ['q_k_v_proj', 'g_proj', 'out_proj', 'gate_proj', 'up_proj', 'down_proj', 'lm_head']
 FLASH_REVISION = 'cd764f5ad1b4f77d38035319aa7a743442df5c58'
 
@@ -66,6 +67,20 @@ def valid_pair(row, *, vocab_size, max_length=32768):
     if row.get('partition') != 'train' or not ids or len(ids) + 1 > max_length: return False
     if not isinstance(bad, int) or not good or bad in good: return False
     return all(isinstance(i, int) and 0 <= i < vocab_size for i in ids + good + [bad])
+
+
+def distinct_alternatives(row):
+    """Do not reward a spelling/case/whitespace variant of the loop token."""
+    ids=row.get('chosen_token_ids',[]);texts=row.get('multi_chosen_decoded',[])
+    if len(ids)!=len(texts):raise ValueError('positive token IDs and decoded labels disagree')
+    bad=row.get('rejected_decoded','').strip().casefold()
+    keep=[(i,t) for i,t in zip(ids,texts) if t.strip().casefold()!=bad]
+    if not keep:return None
+    result=dict(row,chosen_token_ids=[i for i,_ in keep],multi_chosen_decoded=[t for _,t in keep])
+    if 'chosen_logprobs' in row:
+        if len(row['chosen_logprobs'])!=len(ids):raise ValueError('positive log probabilities disagree')
+        result['chosen_logprobs']=[p for t,p in zip(texts,row['chosen_logprobs']) if t.strip().casefold()!=bad]
+    return result
 
 
 def unique_pairs(rows):
@@ -188,6 +203,7 @@ def model_and_tokenizer(path, *, rank=256, qualify=False):
         error=dict(eager_bf16_max_logit_error=float((fast-untied).abs().max()),
                    eager_bf16_kl=kl,greedy_token_equal=True,fp32_primitive_checks=primitives)
     else: error = None
+    torch.manual_seed(3407)
     model = get_peft_model(model, LoraConfig(r=rank, lora_alpha=rank//2, lora_dropout=0., bias='none',
         target_modules=TARGETS, task_type='CAUSAL_LM'))
     model.config.use_cache = False
@@ -200,7 +216,41 @@ def model_and_tokenizer(path, *, rank=256, qualify=False):
 
 def trainer_class():
     from antidoom.reference_ftpo_trainer import FTPOTrainer
-    class FastFTPO(FTPOTrainer):
+    from transformers import Trainer
+    class FastFTPO(Trainer):
+        # Recent TRL DPOTrainer assumes direct lm_head.weight projection and
+        # rejects head adapters. FTPO uses the real model forward instead.
+        # Keep the published objective/reference logic, using the general HF
+        # driver rather than DPO's incompatible fused-logprob initialization.
+        compute_loss=FTPOTrainer.compute_loss
+        @contextmanager
+        def _ftpo_null_ref_context(self,model):
+            # Equivalent to the published no-reference-adapter branch. Its
+            # original helper uses zero-argument super() tied to DPOTrainer.
+            accelerator=getattr(self,'accelerator',None)
+            base=accelerator.unwrap_model(model) if accelerator is not None else model
+            with base.disable_adapter():yield
+
+        def _store_ftpo_metrics(self,metrics,train_eval='train'):
+            for key,value in metrics.items():
+                self._ftpo_stored_metrics[train_eval][key].append(float(value.detach().float().mean()))
+
+        def __init__(self,model,ref_model,train_dataset,processing_class,args):
+            self.ref_model=ref_model;self.is_peft_model=True
+            self.ftpo_max_length=train_dataset.max_seq_length
+            self.ftpo_pad_token_id=processing_class.pad_token_id
+            self._ftpo_stored_metrics={'train':defaultdict(list),'eval':defaultdict(list)}
+            super().__init__(model=model,train_dataset=train_dataset,processing_class=processing_class,
+                args=args,data_collator=self.ftpo_collator)
+
+        def log(self,logs,*args,**kwargs):
+            split='train' if self.model.training else 'eval'
+            stored=self._ftpo_stored_metrics[split]
+            for key,values in stored.items():
+                if values:logs[key]=sum(values)/len(values)
+            stored.clear()
+            return super().log(logs,*args,**kwargs)
+
         def ftpo_collator(self, features):
             import torch
             if len(features) != 1: raise ValueError('microbatch=1 preserves exact unpadded attention')
@@ -214,26 +264,31 @@ def trainer_class():
 
 
 def dataset(rows, tok, max_examples, max_length):
-    from torch.utils.data import Dataset
+    from datasets import Dataset
     from antidoom.ftpo_data import sample_rows, _regularise_chosen_examples, normalise_chosen_key
-    rows = unique_pairs([r for r in rows if valid_pair(r, vocab_size=len(tok), max_length=max_length)])
+    cleaned=[distinct_alternatives(r) for r in rows]
+    rows = unique_pairs([r for r in cleaned if r is not None and valid_pair(r, vocab_size=len(tok), max_length=max_length)])
+    loops=[r for r in rows if r.get('kind')!='verified_closure']
+    closes=[r for r in rows if r.get('kind')=='verified_closure']
+    # A global preference for closing must not dominate localized loop repair.
+    rows=loops+closes[:len(loops)//4]
     if len(rows) < 64: raise ValueError('too few valid unique training pairs')
+    pool_count=len(rows)
     keep = min(max_examples, int(len(rows)*.65))
     rows = sample_rows(rows, max_train_examples=keep, rejected_strength=.3, min_chosen_tokens=1,
                        seed=3407, source_balance_mode='sqrt')
     examples = [dict(prompt_ids=r['context_token_ids'], rejected_token_id=r['rejected_token_id'],
         chosen_ids=r['chosen_token_ids'], chosen_keys=[normalise_chosen_key(s) for s in r['multi_chosen_decoded']]) for r in rows]
     examples = _regularise_chosen_examples(examples, .5, Counter())
-    class Tokens(Dataset):
-        max_seq_length = max_length
-        def __len__(self): return len(examples)
-        def __getitem__(self, index): return examples[index]
-    return Tokens(), dict(valid_pool=len(rows), train_examples=len(examples), max_length=max_length,
+    data=Dataset.from_list(examples)
+    data.max_seq_length=max_length
+    return data, dict(valid_pool=pool_count, sampled_rows=len(rows), train_examples=len(examples), max_length=max_length,
                            mean_prefix_tokens=sum(len(x['prompt_ids']) for x in examples)/max(1,len(examples)))
 
 
 def qualify(args):
     import torch
+    if sha(Path(args.model)/'model.safetensors')!=BASE_SHA:raise ValueError('wrong base weights')
     cls = trainer_class(); model, tok, error = model_and_tokenizer(args.model, qualify=True)
     ids = (torch.arange(args.length, device='cuda')[None] % 5000) + 20
     model.eval()
@@ -259,58 +314,103 @@ def qualify(args):
 
 def train(args):
     import torch
-    from antidoom.config import TrainConfig
-    from antidoom.ftpo_train import _make_dpo_config
+    from transformers import TrainingArguments
     from antidoom.reference_ftpo_trainer import ThresholdStop
     rows=load_rows(args.data)
+    if sha(Path(args.model)/'model.safetensors')!=BASE_SHA:raise ValueError('wrong base weights')
     if any(r.get('base_sha256')!=BASE_SHA for r in rows): raise ValueError('pair/model identity mismatch')
     model,tok,_=model_and_tokenizer(args.model)
     data,info=dataset(rows,tok,args.examples,args.length)
     world=int(os.environ.get('WORLD_SIZE','1'))
-    cfg=TrainConfig(model_name=args.model,output_dir=Path(args.output)/'checkpoints',max_seq_length=args.length,
-        batch_size=1,gradient_accumulation_steps=max(1,16//world),num_epochs=1,learning_rate=args.lr,
-        warmup_ratio=.1,bf16=True,optim='adamw_torch',weight_decay=.01)
-    config=_make_dpo_config(cfg); config.logging_steps=1; config.save_steps=25; config.save_total_limit=2
-    config.report_to=[]; config.ddp_find_unused_parameters=False
-    config.gradient_checkpointing_kwargs={'use_reentrant':False}
+    accumulation=max(1,16//world)
+    config=TrainingArguments(output_dir=str(Path(args.output)/'checkpoints'),
+        per_device_train_batch_size=1,gradient_accumulation_steps=accumulation,
+        num_train_epochs=1,learning_rate=args.lr,warmup_steps=max(1,math.ceil(math.ceil(len(data)/(world*accumulation))*.1)),bf16=True,optim='adamw_torch',
+        weight_decay=.01,logging_steps=1,save_steps=25,save_total_limit=2,report_to=[],
+        ddp_find_unused_parameters=False,gradient_checkpointing=True,
+        gradient_checkpointing_kwargs={'use_reentrant':False},remove_unused_columns=False,
+        max_grad_norm=2.5,lr_scheduler_type='linear',seed=3407)
     trainer=trainer_class()(model=model,ref_model=None,train_dataset=data,processing_class=tok,args=config)
     trainer.model_accepts_loss_kwargs=False
     trainer.lambda_mse=.4;trainer.lambda_mse_target=.05;trainer.tau_mse_target=.5;trainer.clip_epsilon_logits=2.
     trainer.add_callback(ThresholdStop('chosen_win',args.stop_win,True))
     if trainer.is_world_process_zero():
-        write(Path(args.output)/'TRAINING.json',dict(**info,world_size=world,effective_batch=world*cfg.gradient_accumulation_steps,
+        write(Path(args.output)/'TRAINING.json',dict(**info,world_size=world,effective_batch=world*accumulation,
             base_sha256=BASE_SHA,data_sha256=sha(args.data),learning_rate=args.lr,early_stopping_chosen_win=args.stop_win,
             head_untied=True,last_logits_only=True,prompt_truncation=False,gradient_checkpointing=True))
     trainer.train(); trainer.accelerator.wait_for_everyone()
     if trainer.is_world_process_zero():
         out=Path(args.output); base=trainer.accelerator.unwrap_model(trainer.model)
         base.save_pretrained(out/'adapter');tok.save_pretrained(out/'adapter')
-        base.eval(); probe=torch.tensor([[0,20,21,22,23]],device=next(base.parameters()).device)
-        with torch.no_grad(): before=base(input_ids=probe).logits.float()
-        merged=base.merge_and_unload();merged.eval()
-        with torch.no_grad(): after=merged(input_ids=probe).logits.float()
-        err=float((before-after).abs().max())
-        if err>.15:raise ValueError(f'adapter/merged mismatch {err}')
-        if merged.config.tie_word_embeddings:raise ValueError('export would restore tied head')
-        merged.config.use_cache=True
-        merged.save_pretrained(out/'model',safe_serialization=True);tok.save_pretrained(out/'model')
-        from safetensors import safe_open
-        keys=[]
-        for f in (out/'model').glob('*.safetensors'):
-            with safe_open(f,framework='pt',device='cpu') as sf:keys.extend(sf.keys())
-        if 'lm_head.weight' not in keys:raise ValueError('export omitted untied head')
-        write(out/'DONE.json',dict(complete=True,steps=trainer.state.global_step,merge_max_logit_error=err,
-            head_untied=True,production_ready=False,requires_heldout_gate=True,model_sha256=sha(out/'model/model.safetensors')))
+        export_model(base,tok,args,trainer.state.global_step)
     trainer.accelerator.wait_for_everyone()
+
+
+def export_model(base,tok,args,steps):
+    import torch
+    from transformers import GenerationConfig
+    out=Path(args.output)
+    base.eval(); probe=torch.tensor([[0,20,21,22,23]],device=next(base.parameters()).device)
+    with torch.no_grad(): before=base(input_ids=probe).logits.float()
+    embedding_before=base.get_input_embeddings().weight.detach().clone()
+    merged=base.merge_and_unload(safe_merge=True);merged.eval()
+    with torch.no_grad(): after=merged(input_ids=probe).logits.float()
+    err=float((before-after).abs().max())
+    if not bool(torch.isfinite(after).all()) or not bool(torch.isfinite(before).all()):
+        raise ValueError('nonfinite merged logits')
+    merge_kl=float((before.softmax(-1)*(before.log_softmax(-1)-after.log_softmax(-1))).sum(-1).mean())
+    top=before[0,-1].topk(2)
+    greedy_equal=bool(torch.equal(before.argmax(-1),after.argmax(-1)))
+    # A BF16 merged GEMM and an unmerged BF16 base+LoRA pair round at
+    # different stages. Verify distribution and a decisive greedy margin;
+    # absolute logit error alone incorrectly rejects normal merge rounding.
+    if merge_kl>.01 or (not greedy_equal and float(top.values[0]-top.values[1])>.5):
+        raise ValueError(f'adapter/merged distribution mismatch KL={merge_kl}, max_error={err}')
+    if not torch.equal(embedding_before,merged.get_input_embeddings().weight):
+        raise ValueError('merging altered the frozen input embedding')
+    del embedding_before
+    if merged.config.tie_word_embeddings:raise ValueError('export would restore tied head')
+    merged.config.use_cache=True
+    # The input checkpoint carries temperature=0/top_k=1 with sampling
+    # disabled. New Transformers rejects that legacy generation config.
+    # Export neutral greedy defaults; all evaluation sampling is explicit.
+    merged.generation_config=GenerationConfig(bos_token_id=tok.bos_token_id,
+        eos_token_id=tok.eos_token_id,pad_token_id=tok.pad_token_id,do_sample=False,use_cache=True)
+    merged.save_pretrained(out/'model',safe_serialization=True);tok.save_pretrained(out/'model')
+    from safetensors import safe_open
+    keys=[]
+    for f in (out/'model').glob('*.safetensors'):
+        with safe_open(f,framework='pt',device='cpu') as sf:keys.extend(sf.keys())
+    if 'lm_head.weight' not in keys:raise ValueError('export omitted untied head')
+    write(out/'DONE.json',dict(complete=True,steps=steps,merge_max_logit_error=err,
+        merge_kl=merge_kl,merge_greedy_equal=greedy_equal,
+        head_untied=True,input_embedding_unchanged_by_merge=True,production_ready=False,
+        requires_heldout_gate=True,model_sha256=sha(out/'model/model.safetensors')))
+
+def export(args):
+    """Resume export from durable adapter weights without repeating updates."""
+    from peft.utils.save_and_load import load_peft_weights,set_peft_model_state_dict
+    if sha(Path(args.model)/'model.safetensors')!=BASE_SHA:raise ValueError('wrong base weights')
+    model,tok,_=model_and_tokenizer(args.model)
+    result=set_peft_model_state_dict(model,load_peft_weights(Path(args.output)/'adapter',device='cpu'))
+    if result.unexpected_keys:raise ValueError('unexpected adapter state keys')
+    if any('lora_' in key for key in result.missing_keys):raise ValueError('incomplete adapter weights')
+    from transformers.trainer_callback import TrainerState
+    checkpoints=sorted((Path(args.output)/'checkpoints').glob('checkpoint-*'),key=lambda p:int(p.name.split('-')[-1]))
+    steps=TrainerState.load_from_json(str(checkpoints[-1]/'trainer_state.json')).global_step if checkpoints else 0
+    export_model(model,tok,args,steps)
 
 
 def main():
     p=argparse.ArgumentParser();sp=p.add_subparsers(dest='command',required=True)
     q=sp.add_parser('qualify');q.add_argument('--model',required=True);q.add_argument('--length',type=int,default=16384);q.add_argument('--output',required=True)
+    q.add_argument('--model-sha256',required=True)
     t=sp.add_parser('train');t.add_argument('--model',required=True);t.add_argument('--data',required=True);t.add_argument('--output',required=True)
+    t.add_argument('--model-sha256',required=True)
     t.add_argument('--examples',type=int,default=12000);t.add_argument('--length',type=int,default=32768)
     t.add_argument('--lr',type=float,default=1.5e-5);t.add_argument('--stop-win',type=float,default=.35)
-    a=p.parse_args();globals()[a.command](a)
+    e=sp.add_parser('export');e.add_argument('--model',required=True);e.add_argument('--model-sha256',required=True);e.add_argument('--output',required=True)
+    a=p.parse_args();global BASE_SHA;BASE_SHA=a.model_sha256;globals()[a.command](a)
 
 
 if __name__=='__main__':main()

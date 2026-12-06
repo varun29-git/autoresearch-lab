@@ -29,6 +29,26 @@ class Objects:
         h=hashlib.sha256(data).hexdigest()
         if hashlib.sha256(actual).hexdigest()!=h:raise ValueError(f'object readback mismatch: {key}')
         return h
+    def put_file(self,key,path):
+        path=Path(path);expected=hashlib.sha256()
+        with path.open('rb') as f:
+            for b in iter(lambda:f.read(8<<20),b''):expected.update(b)
+        with path.open('rb') as f:
+            req=urllib.request.Request(self.spec[key]['put'],data=f,method='PUT',
+                headers={'Content-Length':str(path.stat().st_size)})
+            with urllib.request.urlopen(req,timeout=600) as r:
+                if r.status!=200:raise RuntimeError(f'object PUT failed: {key}')
+        actual=hashlib.sha256()
+        with urllib.request.urlopen(self.spec[key]['get'],timeout=600) as r:
+            for b in iter(lambda:r.read(8<<20),b''):actual.update(b)
+        if expected.digest()!=actual.digest():raise ValueError(f'object readback mismatch: {key}')
+        return expected.hexdigest()
+    def get_file(self,key,path,expected):
+        path=Path(path);tmp=path.with_suffix('.download');h=hashlib.sha256()
+        with urllib.request.urlopen(self.spec[key]['get'],timeout=600) as r,tmp.open('wb') as f:
+            for b in iter(lambda:r.read(8<<20),b''):f.write(b);h.update(b)
+        if h.hexdigest()!=expected:raise ValueError(f'object download mismatch: {key}')
+        tmp.replace(path)
 
 
 def publish(args):
@@ -36,6 +56,7 @@ def publish(args):
     while True:
         done=(root/'DONE.json').exists()
         for name in ['PROGRESS.json','DONE.json','pairs.jsonl']:
+            if args.prefix+'/'+name not in obj.spec:continue
             p=root/name
             if not p.exists():continue
             sig=(p.stat().st_size,p.stat().st_mtime_ns)
