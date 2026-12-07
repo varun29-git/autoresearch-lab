@@ -249,6 +249,36 @@ def run(task: str, model_dir: Path, out: Path, *, cap: int, samples: int = 1,
     encoded = [tokenizer(p, add_special_tokens=False)["input_ids"] for p in prompts]
     effective_caps = [max(1, min(cap, context - len(ids) - 1)) for ids in encoded]
     scorer = SCORERS[task]()
+    fingerprint = sha256_bytes(json.dumps({
+        "protocol": PROTOCOL_VERSION, "task": task, "cap": cap,
+        "samples": samples, "temperature": temperature, "top_p": top_p,
+        "seed": seed, "limit": limit, "model": os.environ.get("EVAL_MODEL_SHA256"),
+        "context": context,
+    }, sort_keys=True).encode()).hexdigest()
+    out.mkdir(parents=True, exist_ok=True)
+    checkpoint = out / "checkpoint.jsonl"
+    manifest = out / "checkpoint_manifest.json"
+    prior: dict[tuple[int, int], dict[str, Any]] = {}
+    if manifest.exists():
+        old = json.loads(manifest.read_text())
+        if old.get("fingerprint") != fingerprint:
+            raise ProtocolError("refusing resume with changed protocol/model fingerprint")
+        if checkpoint.exists():
+            for line in checkpoint.read_text().splitlines():
+                if line.strip():
+                    item = json.loads(line)
+                    prior[(int(item["row_id"]), int(item["sample_id"]))] = item
+    elif checkpoint.exists():
+        raise ProtocolError("checkpoint exists without a protocol manifest")
+    manifest.write_text(json.dumps({"fingerprint": fingerprint,
+                                    "protocol": PROTOCOL_VERSION,
+                                    "model": os.environ.get("EVAL_MODEL_SHA256")}, indent=2))
+
+    def append_checkpoint(item: dict[str, Any]) -> None:
+        with checkpoint.open("a") as handle:
+            handle.write(json.dumps(item, ensure_ascii=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
 
     engine_args = dict(config)
     engine_args.update(model=str(model_dir), dtype="bfloat16", trust_remote_code=True)
@@ -259,6 +289,8 @@ def run(task: str, model_dir: Path, out: Path, *, cap: int, samples: int = 1,
     meta: list[tuple[int, int, int]] = []
     for sample in range(samples):
         for i, ids in enumerate(encoded):
+            if (i, sample) in prior:
+                continue
             requests.append(TokensPrompt(prompt_token_ids=ids))
             params.append(SamplingParams(
                 temperature=temperature,
@@ -267,27 +299,31 @@ def run(task: str, model_dir: Path, out: Path, *, cap: int, samples: int = 1,
                 seed=seed + i * 1000 + sample,
             ))
             meta.append((i, sample, effective_caps[i]))
-    outputs = llm.generate(requests, params, use_tqdm=True)
-
-    items = []
-    for (i, sample, effective_cap), output in zip(meta, outputs):
-        record = termination_record(output, len(encoded[i]), effective_cap, eos_id)
-        raw = scorer(record["text"], rows[i])
-        stop_gated = {key: bool(value) and record["finished"]
-                      for key, value in raw.items()}
-        items.append({
-            "row_id": i,
-            "sample_id": sample,
-            "task": task,
-            "requested_cap": cap,
-            "effective_cap": effective_cap,
-            "temperature": temperature,
-            "top_p": top_p,
-            "seed": seed + i * 1000 + sample,
-            "raw": raw,
-            "stop_gated": stop_gated,
-            **record,
-        })
+    items = list(prior.values())
+    if requests:
+        outputs = llm.generate(requests, params, use_tqdm=True)
+        for (i, sample, effective_cap), output in zip(meta, outputs):
+            record = termination_record(output, len(encoded[i]), effective_cap, eos_id)
+            raw = scorer(record["text"], rows[i])
+            stop_gated = {key: bool(value) and record["finished"]
+                          for key, value in raw.items()}
+            item = {
+                "row_id": i,
+                "sample_id": sample,
+                "task": task,
+                "requested_cap": cap,
+                "effective_cap": effective_cap,
+                "temperature": temperature,
+                "top_p": top_p,
+                "seed": seed + i * 1000 + sample,
+                "raw": raw,
+                "stop_gated": stop_gated,
+                **record,
+            }
+            items.append(item)
+            prior[(i, sample)] = item
+            append_checkpoint(item)
+    items = [prior[(i, sample)] for sample in range(samples) for i in range(len(rows))]
 
     validate(items, rows, samples)
     summary = summarize(task, items, samples)
@@ -316,5 +352,9 @@ def run(task: str, model_dir: Path, out: Path, *, cap: int, samples: int = 1,
                                      "text": item["text"],
                                      "token_ids": item["token_ids"]},
                                     ensure_ascii=False) + "\n")
+    manifest.write_text(json.dumps({"fingerprint": fingerprint,
+                                    "protocol": PROTOCOL_VERSION,
+                                    "model": os.environ.get("EVAL_MODEL_SHA256"),
+                                    "complete": True}, indent=2))
     print(json.dumps({"ALL_DONE": summary}), flush=True)
     return summary
