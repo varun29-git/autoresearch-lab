@@ -1,0 +1,89 @@
+{
+  "campaign": "clean AntiDoom A/B",
+  "created_utc": "2026-12-07T07:45:00Z",
+  "scope": "Evaluation only; no training; no H100",
+  "protocol_version": "clean-v1",
+  "primary_endpoint": "natural completion (stop flag and EOS token)",
+  "models": {
+    "baseline": {
+      "s3": "s3://nemotron-training-data-us-east-1/spark-cpt/antidoom-opd-20261206/model/",
+      "model_sha256": "428f04df18b5ee623fcd9a733e87204672673a7f8068c7b991919524f114e558",
+      "head": "tied input embedding"
+    },
+    "release": {
+      "s3": "s3://nemotron-training-data-us-east-1/spark-cpt/antidoom-opd-20261206/release-format-20261206/model/",
+      "model_sha256": "9b342bcbe528c4ad6c0d1736afd8776599379e9a3393589f8084fce0e11e1607",
+      "head": "untied lm_head.weight"
+    }
+  },
+  "thinking": "high",
+  "tasks": {
+    "math500": {
+      "dataset": "HuggingFaceH4/MATH-500",
+      "split": "test",
+      "n": 500,
+      "temperature": 0,
+      "top_p": 1,
+      "context": 32768,
+      "samples": 1
+    },
+    "sampled_math": {
+      "dataset": "HuggingFaceH4/MATH-500",
+      "split": "test",
+      "n": 100,
+      "temperature": 1,
+      "top_p": 0.95,
+      "context": 16384,
+      "samples": 4
+    },
+    "gsm8k": {
+      "dataset": "openai/gsm8k",
+      "config": "main",
+      "split": "test",
+      "n": 1319,
+      "temperature": 0,
+      "top_p": 1,
+      "context": 16384
+    },
+    "ifbench": {
+      "dataset": "allenai/IFBench_test",
+      "split": "train",
+      "n": 300,
+      "temperature": 0,
+      "top_p": 1,
+      "context": 16384
+    },
+    "ifeval": {
+      "dataset": "google/IFEval",
+      "split": "train",
+      "n": 541,
+      "temperature": 0,
+      "top_p": 1,
+      "context": 16384
+    },
+    "bfcl": {
+      "dataset": "gorilla-llm/Berkeley-Function-Calling-Leaderboard",
+      "categories": ["multiple", "parallel", "irrelevance"],
+      "n": 640,
+      "temperature": 0,
+      "top_p": 1,
+      "context": 16384,
+      "scorer": "official_bfcl_ast_checker",
+      "checker_sha256": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538"
+    },
+    "indic": {
+      "tasks": ["milu", "arc_indic", "belebele_indic"],
+      "languages": ["hi", "bn", "ta", "te", "mr", "gu", "kn"],
+      "temperature": 0,
+      "top_p": 1,
+      "context": 16384,
+      "shots": "task-defined; MILU/ARC five-shot, Belebele zero-shot"
+    }
+  },
+  "artifacts": {
+    "scratch_prefix": "s3://sias-indic-pipeline/scratch/repaired-opd-ab-20261207/",
+    "durable_prefix": "s3://sias-indic-pipeline/eval-artifacts/repaired-opd-ab-20261207/",
+    "git_scope": "repaired_opd_score only",
+    "raw_generations_in_git": false
+  }
+}
