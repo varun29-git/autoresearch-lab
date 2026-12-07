@@ -1,167 +1,168 @@
-# Terminus 1.1 dataset and translation plan
+# Terminus 1.1 dataset and Indic translation plan
 
-**Status:** Proposed data budget for review; no corpus, translation, or training run has started.
+**Status:** Capability-first source and quantity plan; no corpus, translation, or training run has started.
 
-**Objective:** Improve math, repository repair, and general agent behavior on the Spark-based ~1.57B / 32K parent while retaining English and hi/bn/ta/te/kn/mr/gu across off/low/high thinking modes.
+**Selection rule:** choose data for the behavior and quality required, not for convenient licensing or a permissive-sounding name. Record exact revisions and provenance for reproducibility, but do not substitute an easier dataset merely because its terms look simpler.
 
-## 1. Bottom line
+## 1. Required outcomes and total budget
 
-Use a **small, verified, cell-stratified dataset**, not all available rows.
+The target is a Spark-based ~1.57B / 32K model that can:
 
-- **SFT/RFT bootstrap:** target **5,800 admitted examples**, then pilot at **500 → 1,000 → 2,000 → 4,000** before scaling further.
-- **Prompt-only RL bank:** about **1,400 admitted prompts**, disjoint from SFT where practical, with four rollouts per selected task/update. This is not 1,400 × 4 persistent training examples; zero-variance groups and invalid measurements do not create policy updates.
-- **Evaluation:** approximately **2,000–3,000 measured attempts across task/language cells**, held out before data selection. This is an attempt budget, not a claim that thousands of independent task families exist. Public suites are regression diagnostics, not proof of uncontaminated new capability; the strongest new-family evidence needs privately held tasks.
-- **Initial Indic quota:** at least **700 native-script math examples** and **1,050 general retention/tool examples** across the seven languages. Allocate per language first, then fill from existing native data or locally produced translations.
-- **New external-teacher cost:** **$0**. Existing open artifacts, deterministic verifiers, the student/parent, and a locally run open translation model only. Translation is a preprocessing service, not a deployed teacher.
+1. solve difficult English and Indic math with correct, bounded closure and preserved pass@k coverage;
+2. localize, reproduce, repair, test, and recover on real repository tasks;
+3. select tools, supply valid arguments, use observations, recover from errors, and stop accurately;
+4. retain natural Hindi, Bengali, Tamil, Telugu, Kannada, Marathi, Gujarati, and English across off/low/high modes.
 
-The quantities below are **starting hypotheses**, not evidence that a larger SFT set improves a 1.57B model. Scale only if held-out execution and retention improve without increased looping or loss of solution coverage.
+Start with **5,800 admitted SFT examples**, not all available rows. Pilot **500 → 1,000 → 2,000 → 4,000** before using the full pool. Start with **1,400 prompt-only RL tasks**, sampled from the student/parent rather than relabeled as verified answers. Counts below are quotas after parser, verifier, execution, context, and contamination checks.
 
-## 2. Initial admitted SFT budget
+New teacher-generation cost is **$0**. Existing teacher-written trajectories are **offline SFT/imitation**, not student RFT. Student RFT and RL use only fresh student/parent experience.
 
-| Bucket | Admitted examples | Purpose and sources |
-|---|---:|---|
-| English/math | 900 | DeepMath-103K, DAPO-Math-17K, independently verified OpenMathInstruct-2 subsets, selected verified student successes. About 60% high-effort, 25% low, 15% direct/off as an initial scheduling hypothesis. |
-| Indic-native math | 700 | Exactly 100 per language: 50 high, 30 low, 20 off. Questions and final answers are native-script; reasoning may be native or deliberately mixed. Same gold semantics as the source. |
-| Repository repair | 1,500 | Execution-verified R2E-Gym/R2EGym-SFT-Trajectories, SWE-Gym/OpenHands-SFT-Trajectories, selected SWE-smith trajectories, SWE-Gym-Verified where its upstream terms are cleared, and existing licensed student successes. One trajectory per issue and at most three per repository initially. |
-| General agent/tool | 1,200 | Deterministic `agent_rl` worlds, verifiable terminal/Python tasks, selected xLAM/APIGen and Dolci Tool Use after local schema revalidation, and admitted multilingual tool workflows. Not all agent examples should be long-horizon. |
-| Indic retention and agent | 1,050 | Exactly 150 per language: 50 reading/knowledge, 40 local instructions/generative responses, 30 translation, 30 native-script tool workflows. Use existing native data first. |
-| English/general replay | 500 | Parent-consistent instruction following, reading, knowledge, tool behavior, and direct/low/high examples. Preserve existing grammar and language contracts. |
-| **Total** | **5,800** | Counted only after license, contamination, context, parser, and execution/verifier admission. |
+## 2. Exact SFT sources and quotas
 
-**Mode allocation:** do not force every source into high effort. Math and repository examples can remain high where the trace is useful; tool calls and native answers need direct and low-effort examples too. Keep actual target-token counts per domain/language/mode and rebalance draws using the reviewed cell scheduler.
+### 2.1 Math: 1,600 examples
 
-**Repository trajectory mix:** initially 70–80% complete verified repairs, 10–20% turn-aligned prefixes with useful intermediate supervision, 5–10% recovery continuations, and 0–10% localization-only examples with restricted targets. Simplify the first pilot to complete repairs plus a small recovery set.
+| Count | Exact source and subset | What it teaches / selection rule |
+|---:|---|---|
+| 600 | [`zwhe99/DeepMath-103K`](https://huggingface.co/datasets/zwhe99/DeepMath-103K): `question`, `final_answer`, `difficulty`, `topic`, `r1_solution_1/2/3` | Difficult algebra, calculus, number theory, geometry, probability, and discrete math. Use about 300 high, 180 low, 120 off. Select a verified correct, compact solution for the student; do not automatically choose the shortest or longest. Difficulty 4.5–8.5 for initial learnability, with a smaller harder slice. |
+| 150 | [`nvidia/OpenMathInstruct-2`](https://huggingface.co/datasets/nvidia/OpenMathInstruct-2): `train_1M`, fields `problem`, `generated_solution`, `expected_answer`, `problem_source` | Supplementary arithmetic/word-problem coverage and clear low-effort responses. Independently verify `expected_answer` and the solution's final response; majority-voted augmented answers are not correctness proofs. Exclude benchmark-derived overlaps and long unsupported reasoning. |
+| 50 | Existing verified Spark math trajectories from the selected parent/student lineage | Preserve current closure, language, and thinking behavior. Keep only independently correct, closed, non-repetitive examples. These are the primary RFT rows. |
+| 700 | **Updesh Indic math:** [`microsoft/Updesh_beta`](https://huggingface.co/datasets/microsoft/Updesh_beta), `math/{lang}` for `hin_Deva`, `ben_Beng`, `tam_Taml`, `tel_Telu`, `kan_Knda`, `mar_Deva`, `guj_Gujr`; add selected translations of `DeepMath-103K` and `DAPO-Math-17k` for difficult or missing cells | Exactly 100 per language: 50 high, 30 low, 20 off. Native question and final response; native or measured mixed reasoning. Keep the source gold separately and independently verify it. |
+| 100 | **Updesh reasoning:** `analytical_reasoning/{lang}` and `fermi/{lang}`, same seven language splits | Estimation, inference, and non-formulaic reasoning that supplements formal math. Spread roughly evenly across the languages. |
+| **1,600** | **Math total** | **900 English + 700 Indic math; the final 100 Updesh reasoning examples count within the English/math bucket.** |
 
-## 3. Prompt-only RL and recovery budget
+### 2.2 Repository repair: 1,500 trajectories
 
-| Prompt bank | Initial tasks | Rollout/evaluation policy |
-|---|---:|---|
-| Math, including native-script math | 500 | Four samples/task for selected groups; cap by measured 32K context and completion cost. Retain mixed-outcome groups, and measure pass@k/new/lost support. |
-| Repository repair | 300 | Start only after the student produces valid actions and a production snapshot/clean verifier exists. Each candidate gets clean F2P/P2P and regression evidence; no reward from upstream `resolved` alone. |
-| General agent/tool | 350 | Deterministic customer/tool and verifiable terminal/Python tasks. Include recovery after injected errors and native-script workflows. |
-| Retention/general | 250 | Language fidelity, reading, translation, and instruction tasks with executable or independently scored outcomes where feasible. Do not use a learned judge as the main reward. |
-| **Total** | **1,400** | Prompts, not precomputed answers. Generate experience from the student/parent. |
+| Count | Exact source and subset | What it teaches / selection rule |
+|---:|---|---|
+| 500 | [`nebius/SWE-rebench-openhands-trajectories`](https://huggingface.co/datasets/nebius/SWE-rebench-openhands-trajectories): `trajectory`, `model_patch`, `resolved`, `gen_tests_correct`, `pred_passes_gen_test`; corresponding [`nebius/SWE-rebench`](https://huggingface.co/datasets/nebius/SWE-rebench) environments | Real-world repository and issue diversity, long investigation, testing, and recovery. Prefer `resolved=1`, a useful source-only patch, and complete compact trajectories. Do not reuse its upstream resolution bit without fresh verification. Cap at three trajectories per repository initially. |
+| 400 | [`R2E-Gym/R2EGym-SFT-Trajectories`](https://huggingface.co/datasets/R2E-Gym/R2EGym-SFT-Trajectories), backed by [`R2E-Gym/R2E-Gym-Lite`](https://huggingface.co/datasets/R2E-Gym/R2E-Gym-Lite) and its non-overlapping executable subset | Compact reproduction, localization, source edits, and test behavior. Convert exact thoughts/actions to the native Spark grammar; do not supervise observations or blindly reuse its final patch/reward. |
+| 300 | [`SWE-bench/SWE-smith-trajectories`](https://huggingface.co/datasets/SWE-bench/SWE-smith-trajectories): **`xml` split**, fields `messages`, `instance_id`, `resolved`, `model`, `traj_id`, `patch`; tasks from [`SWE-bench/SWE-smith`](https://huggingface.co/datasets/SWE-bench/SWE-smith) | Text/XML tool-call behavior most similar to the native protocol. Select `resolved=true`, cap per issue, reject test edits, future-fix mining, and unjustified issue hints. Use `tool`/`ticks` only as grammar-conversion ablations, not mixed-protocol defaults. |
+| 200 | [`SWE-Gym/OpenHands-SFT-Trajectories`](https://huggingface.co/datasets/SWE-Gym/OpenHands-SFT-Trajectories), `train.success.oss`; underlying [`SWE-Gym/SWE-Gym`](https://huggingface.co/datasets/SWE-Gym/SWE-Gym) tasks | Small real-repository repair set with explicit source/test behavior. Revalidate all patches and sanitize the known future-Git-history shortcut. |
+| 100 | [`SWE-Gym/OpenHands-Sampled-Trajectories`](https://huggingface.co/datasets/SWE-Gym/OpenHands-Sampled-Trajectories): select `resolved=true` with complete `messages`, `tools`, `test_result`, and a valid `git_patch`; or [`Arist12/SWE-Gym-Verified`](https://huggingface.co/datasets/Arist12/SWE-Gym-Verified) tasks with student-generated successful trajectories | Recovery and difficult-case diversity. Require exact pre-error state, no privileged recovery hints, and independently passing recovery. Do not use failed prefixes as positive targets. |
+| **1,500** | **Repository total** | Approximately 1,100–1,200 complete verified repairs, 150–250 high-retention prefixes, 75–150 recovery continuations, and 0–150 localization-only examples with restricted targets. |
 
-**Recovery:** target about **300–500 verified continuations** drawn from existing open artifacts or student/parent rollouts. Restore the exact failed pre-action state, remove privileged recovery instructions, and supervise only the recovery continuation. No newly commissioned external-teacher repair text.
+**Indic repository tasks:** use **200 of the 1,500** slots for translated issue/user prose from `nebius/SWE-rebench`, `R2E-Gym-Lite`, and `SWE-smith`. Allocate roughly 30 per language with the remainder for balanced difficulty. Code, paths, patches, commands, tool calls, tests, and observations stay unchanged. A translated task is admitted only after the student/parent actually solves it in the sanitized environment; the English trajectory does not transfer its success label.
 
-**CRR:** initially fork at most two uncertain nonterminal decisions per selected trajectory. Each alternative needs actual sampled IDs/logprobs, the same restored pre-action state, the same continuation policy, and a valid terminal outcome. Its compute is charged separately from ordinary rollouts.
+### 2.3 General agent and tool use: 1,150 examples
 
-## 4. Indic sources, in priority order
+| Count | Exact source and subset | What it teaches / selection rule |
+|---:|---|---|
+| 300 | Existing deterministic **`agent_rl` customer/tool worlds** and oracle trajectories in this repository | Exact tool grammar, state tracking, safe writes, customer replies, and completion. Generate multilingual customer/user text while leaving tools, state, observations, and expected outcomes unchanged. |
+| 200 | [`Salesforce/xlam-function-calling-60k`](https://huggingface.co/datasets/Salesforce/xlam-function-calling-60k): `query`, `tools`, `answers` | Atomic tool selection and valid arguments, including parallel calls. Re-run local function/schema validation; upstream format checks are insufficient. Convert only after proving native round-trip behavior. |
+| 200 | [`nvidia/Nemotron-SFT-Agentic-v2`](https://huggingface.co/datasets/nvidia/Nemotron-SFT-Agentic-v2): `data/interactive_agent.jsonl` for customer workflows and `data/tool_calling.jsonl` for multi-step calls | Customer-service state, policy following, and multi-step tool use. Prefer bounded complete traces with grounded final responses and no inconsistent tool usage. |
+| 150 | [`nvidia/Nemotron-SFT-Agentic-v4`](https://huggingface.co/datasets/nvidia/Nemotron-SFT-Agentic-v4): `tool_calling` for current tool trajectories and `knowledge_agent` for document-backed tool use | Longer tool planning and grounded knowledge use. Use where its behavior is better than v2, not just newer. Preserve exact tool-call/result links and production reasoning-mode semantics. |
+| 150 | [`allenai/Dolci-Instruct-SFT-Tool-Use`](https://huggingface.co/datasets/allenai/Dolci-Instruct-SFT-Tool-Use): 227,579-row `train`, especially `olmo-toolu-sft-mix-T2-S2-f2-bfclv3-decontaminated` | Compact function calls and varied schemas. Use as a grammar-conversion and tool-selection control, with no claim that the native XML and source scaffolds are identical. |
+| 100 | Verifiable terminal/Python tasks from the existing sandbox, plus selected recovery examples from [`twothsnd/ReTerm-10K`](https://huggingface.co/datasets/twothsnd/ReTerm-10K) after independent execution in the target environment | Recovery after an actual error, not free-form self-reflection. Loss only on the continuation after `recovery_start_index`; remove rollout-only guidance. |
+| 50 | **Updesh agent-like reasoning:** [`microsoft/Updesh_beta`](https://huggingface.co/datasets/microsoft/Updesh_beta), `logical_reasoning/{lang}` and `multihop_reasoning/{lang}` | Native multi-step user reasoning that can be paired with exact deterministic tool workflows. These do not count as repository trajectories. |
+| **1,150** | **Agent/tool total** | Approximately 1,000 complete workflows and 150 recovery/repair workflows; cover all seven languages in user-facing text. |
 
-### 4.1 Use existing licensed native/parallel artifacts first
+### 2.4 Indic retention: 1,050 examples
 
-| Asset | Role | Handling |
-|---|---|---|
-| Existing licensed Spark Indic/SFT/translation artifacts | Parent-compatible replay and native tool behavior | Inventory the exact artifact lineage, licenses, and held-out exclusions before reuse. Do not assume prior dataset membership proves present license or decontamination. |
-| [CohereLabs/aya_dataset](https://huggingface.co/datasets/CohereLabs/aya_dataset), Apache-2.0 | Human/native instructions, reading, and generative responses | Prefer `original-annotations`; inspect per-language coverage and deduplicate against development/final sets. Re-annotations are lower priority and need provenance checks. |
-| [AI4Bharat/sangraha](https://huggingface.co/datasets/ai4bharat/sangraha), CC-BY-4.0 | Native reading passages, knowledge context, language fidelity | Prefer `verified` over synthetic/unverified splits. Construct bounded QA/summarization tasks only when a deterministic answer/grounding check is available. Check upstream content terms per source subset. |
-| [BPCC / BPCC-Human](https://github.com/AI4Bharat/IndicTrans2), per-artifact terms | Translation retention and parallel native/English examples | Pin the exact subset and license: newly added BPCC-H-Wiki/Daily are CC-BY-4.0; several mined/seed artifacts are CC0. Do not treat the Hugging Face mirror's blanket metadata as sufficient provenance. |
-| Existing deterministic multilingual `agent_rl` worlds | Native tool calls, safe writes, recovery, state tracking | Translate user/customer prose only; tool names, schemas, arguments, observations, state transitions, and expected outcomes remain unchanged and executable. |
+Exactly **150 per language** for `hin_Deva`, `ben_Beng`, `tam_Taml`, `tel_Telu`, `kan_Knda`, `mar_Deva`, and `guj_Gujr`.
 
-**Exclude Updesh from the core plan.** Its [dataset card](https://huggingface.co/datasets/microsoft/Updesh_beta) declares the Microsoft Research License and research-only intended use, not the permissive open-data contract assumed here. Use it only after a separate explicit review clears the intended use. Do not substitute it silently for Aya/BPCC.
+| Per language | Exact source and subset | What it teaches |
+|---:|---|---|
+| 50 | [`microsoft/Updesh_beta`](https://huggingface.co/datasets/microsoft/Updesh_beta): **`rc/{lang}`** for reading comprehension, **`multihop_reasoning/{lang}`** for evidence synthesis, **`cultural_multihop_reasoning/{lang}`** for culturally grounded QA | Native passage grounding, knowledge, summarization, and culturally appropriate responses. Reject fluent answers unsupported by the passage. |
+| 40 | [`microsoft/Updesh_beta`](https://huggingface.co/datasets/microsoft/Updesh_beta): **`dialog_gen/{lang}`**, **`creative_writing/{lang}`**, **`summarization/{lang}`**, **`logical_reasoning/{lang}`**, supplemented by [`CohereLabs/aya_dataset`](https://huggingface.co/datasets/CohereLabs/aya_dataset), `original-annotations` | Natural instructions, dialogue, local writing, and summarization. Updesh supplies the largest consistent per-language coverage; Aya supplies human/native variety where available. |
+| 30 | [`microsoft/Updesh_beta`](https://huggingface.co/datasets/microsoft/Updesh_beta): **`translation_enxx/{lang}`** and **`translation_xxen/{lang}`**, plus selected [`ai4bharat/BPCC`](https://huggingface.co/datasets/ai4bharat/BPCC) Human/Wiki/Daily pairs | Both translation directions, preservation of entities/numbers/structure, and native output. Keep document context rather than using only fragments. |
+| 30 | Native versions of the deterministic **`agent_rl` worlds**, selected `xlam-function-calling-60k`, and `Nemotron-SFT-Agentic-v2 interactive_agent` workflows | Native user request, unchanged exact tool arguments/observations, and native safe completion. Every workflow must remain executable. |
+| **150** | **Per-language retention total** | **1,050 examples across seven languages.** |
 
-### 4.2 Locally translate missing cells
+Also use [`ai4bharat/sangraha`](https://huggingface.co/datasets/ai4bharat/sangraha), **Verified** native splits, as the passage source when additional reading/knowledge tasks are needed. Use it for grounded QA/summarization, not unlabeled language-modeling replay that crowds out instruction-following.
 
-Primary candidate: [`bodhan-ai/indic-translate`](https://huggingface.co/bodhan-ai/indic-translate), run locally with the existing `spark_cpt/i5_translate.py` validation approach. Its Indic Open Model License permits local inference subject to its conditions; record attribution and inspect the full model/base terms before use. Do not use a paid hosted API.
+### 2.5 English/general replay: 500 examples
 
-Fallback: [`ai4bharat/indictrans2-en-indic-1B`](https://huggingface.co/ai4bharat/indictrans2-en-indic-1B), MIT model license, with its own inference pipeline and a smaller translation smoke test. If neither model is suitable, retain English/mixed reasoning and use existing native parallel data rather than filling the quota with unreviewed machine translation.
+| Count | Exact source and subset | What it teaches |
+|---:|---|---|
+| 200 | [`nvidia/Nemotron-SFT-Instruction-Following-Chat-v2`](https://huggingface.co/datasets/nvidia/Nemotron-SFT-Instruction-Following-Chat-v2): `data/reasoning_off.jsonl` and `data/reasoning_on.jsonl` | Direct and reasoned instruction following with preserved off/low/high contracts. Select constraints that remain verifiable after rendering. |
+| 100 | [`allenai/Dolci-Instruct-SFT`](https://huggingface.co/datasets/allenai/Dolci-Instruct-SFT): `Dolci Tülu 3 Precise IF`, `Tulu 3 Persona MATH/GSM`, `OpenAssistant Guanaco`, and selected `SciRIFF` | Instruction constraints, general reasoning, knowledge, and concise responses. Do not import the entire 2.15M-row mixture. |
+| 100 | [`nvidia/Nemotron-SFT-Science-v1`](https://huggingface.co/datasets/nvidia/Nemotron-SFT-Science-v1): `data/RQA.jsonl` and selected `data/MCQ.jsonl` | General science/knowledge transfer and reading without turning the campaign math-only. |
+| 100 | Parent-consistent Spark English replay from existing general, knowledge, and tool artifacts | Preserve established answers, tool grammar, translation behavior, and closure. |
+| **500** | **General replay total** | **5,800 total SFT examples when combined with the preceding buckets.** |
 
-### 4.3 Translation allocation by language
+## 3. Prompt-only RL and recovery sources
 
-Each language gets **250 core native examples** before optional extra acquisition data:
+These datasets provide **tasks**, not automatically verified responses.
 
-| Per-language slice | Examples | Primary role |
-|---|---:|---|
-| Native math | 100 | 50 high, 30 low, 20 off; native question and final response, native or mixed reasoning. |
-| Reading/knowledge | 50 | Native passage grounding, answer extraction, summarization, factual QA. |
-| Local instructions/generative | 40 | Original/native or high-quality localized instructions and natural responses. |
-| Translation | 30 | Both English→Indic and Indic→English, plus code-switched/native-script preservation where appropriate. |
-| Tool workflows | 30 | Native user request, exact tool call, deterministic observation, native safe completion. |
-| **Total per language** | **250** | **1,750 examples across seven languages.** |
+| Count | Exact source | RL role |
+|---:|---|---|
+| 300 | `zwhe99/DeepMath-103K`, unused task families | Four fresh student samples per selected task; mixed-outcome groups and hard-family support. |
+| 150 | [`BytedTsinghua-SIA/DAPO-Math-17k`](https://huggingface.co/datasets/BytedTsinghua-SIA/DAPO-Math-17k): `data/dapo-math-17k.parquet`, `prompt`, `solution`, `reward_model.ground_truth` | Exact-answer math RL with controlled lengths and a clean reward. Select a disjoint task subset; do not train on the gold solution as if it were a student trace. |
+| 50 | `microsoft/Updesh_beta math/{lang}` plus locally translated `DeepMath-103K` questions | Native-script math RL across seven languages, with independent correctness and native final-response checks. |
+| 250 | `nebius/SWE-rebench`, `R2E-Gym-Lite`, and `SWE-bench/SWE-smith`, held out from the SFT trajectories | Fresh repository rollouts, clean apply, F2P/P2P, regression, recovery, and CRR after exact snapshot/restore works. |
+| 50 | `SWE-Gym/SWE-Gym` or `Arist12/SWE-Gym-Verified` tasks | Small executable repository control; sanitize future Git state. |
+| 200 | Existing deterministic `agent_rl` worlds and verifiable terminal/Python tasks | Fresh multi-turn tool/agent rollouts and recovery forks. |
+| 100 | `Salesforce/xlam-function-calling-60k`, `Nemotron-SFT-Agentic-v2 interactive_agent`, and `Dolci-Instruct-SFT-Tool-Use` prompts | Atomic and multi-step tool selection/argument evaluation in a local executable adapter. |
+| 200 | `Updesh_beta rc`, `translation_enxx/xxen`, `dialog_gen`, and `multihop_reasoning` across seven languages | Native reading, translation, and instruction retention. Use executable/grounded checks where possible; a learned judge alone does not determine positive reward. |
+| 100 | `nvidia/Nemotron-SFT-Instruction-Following-Chat-v2` and `Dolci-Instruct-SFT Precise IF` prompts | Verifiable instruction-following and general replay. |
+| **1,400** | **Prompt-only RL total** | **500 math, 300 repository, 350 agent/tool, 250 retention/general.** |
 
-Suggested initial **fill order**, measured per language/cell rather than globally:
+Target **300–500 recovery continuations** from existing `ReTerm-10K`, `SWE-rebench-openhands-trajectories`, `SWE-Gym/OpenHands-Sampled-Trajectories`, and new student/parent failures. Restore the exact failed pre-action state and supervise only the independently verified recovery continuation. No newly commissioned external-teacher repairs.
 
-1. Existing native human/open artifacts, up to about 40–50% of a cell.
-2. Locally translated English source, about 30–50%, after full structural verification.
-3. Student/parent verified native or mixed rollouts, about 10–30%.
-4. Native Wikipedia/verified Sangraha-derived grounding tasks where exact answers can be checked.
+## 4. Indic translation plan for unavailable cells
 
-Do not treat a translated example as native natural-language evidence merely because its script is correct. Track `native`, `human_edited`, `machine_translated`, `student_verified`, and `mixed_reasoning` provenance separately.
+### 4.1 Fill order by named source
 
-## 5. Exact translation protocol
+1. **`microsoft/Updesh_beta`** for native math, reading, dialogue, local generation, and translation across all seven languages.
+2. **`CohereLabs/aya_dataset original-annotations`** for additional human/native instructions and natural style.
+3. **`ai4bharat/sangraha Verified`** for native reading passages and knowledge grounding.
+4. **`ai4bharat/BPCC Human/Wiki/Daily`** for parallel translation and reading/grounding tasks.
+5. Locally translated **`DeepMath-103K`**, **`DAPO-Math-17k`**, **`OpenMathInstruct-2`**, **`nebius/SWE-rebench`**, **`R2E-Gym-Lite`**, **`SWE-smith`**, **`xlam-function-calling-60k`**, and **`Nemotron-SFT-Agentic-v2 interactive_agent`** only where their capability coverage is missing in the native sources.
+6. Fresh student/parent rollouts on those native/translated tasks, retained only after independent verification.
 
-### 5.1 Math
+### 4.2 Per-language 250-example core
 
-Translate the **question** and the **user-facing final response**; keep the authoritative gold answer unchanged and separately stored.
+Each of `hin_Deva`, `ben_Beng`, `tam_Taml`, `tel_Telu`, `kan_Knda`, `mar_Deva`, `guj_Gujr` receives:
 
-- Preserve every number, variable, unit, relation, option label, equation, set/tuple delimiter, and mathematical span. Normalize native-script digits before comparison.
-- Run the same strict math verifier on the original and translated response. Reject on disagreement, missing final answer, ambiguity introduced by translation, or invalid units/domain/branch conventions.
-- For low/high modes, allow either native reasoning or a measured mixed form: English/mixed reasoning followed by a native final response. Never force all Indic examples to reason in English.
-- Generate student candidates independently on the translated question and keep only independently correct, closed, non-repetitive traces. Translation alone is not a proof that the translated solution is valid.
-- Do not use Indic-GSM8K, Indic-MATH-500, AIME, or public evaluation translations as training inputs.
+| Per language | Exact sources |
+|---:|---|
+| 100 | `Updesh_beta math` and translated `DeepMath-103K`/`DAPO-Math-17k` difficult math: 50 high, 30 low, 20 off. |
+| 50 | `Updesh_beta rc`, `multihop_reasoning`, `cultural_multihop_reasoning`, and `sangraha Verified` grounded reading. |
+| 40 | `Updesh_beta dialog_gen`, `creative_writing`, `summarization`, `logical_reasoning`, plus `aya_dataset original-annotations`. |
+| 30 | `Updesh_beta translation_enxx`, `translation_xxen`, and selected `BPCC Human/Wiki/Daily` pairs. |
+| 30 | Native `agent_rl` workflows plus translated `xlam-function-calling-60k` and `Nemotron-SFT-Agentic-v2 interactive_agent`. |
+| **250** | **1,750 Indic examples across seven languages.** |
 
-### 5.2 General instructions, reading, and translation
+Initial composition within a cell can be roughly **40% existing native**, **35% locally translated**, and **25% verified student/parent experience**, adjusted by measured quality. Track `Updesh`, `Aya`, `Sangraha`, `BPCC`, `machine_translated`, `native`, `human_edited`, `student_verified`, and `mixed_reasoning` provenance separately. Correct script alone does not prove natural native output.
 
-- Preserve constraints that survive translation: JSON structure, counts, required sections, requested output language, and citations/grounding. Drop English-only wordplay, spelling, capitalization, and grammar constraints.
-- Prefer original annotations for style and naturalness. Machine translations must pass script/language checks, length sanity, structural checks, and spot review.
-- For reading tasks, require answer evidence in the native passage. A fluent but unsupported answer is not accepted.
-- Include both translation directions and document-level context where available. Do not reduce translation retention to sentence fragments only.
+### 4.3 Local translation engines and exact rules
 
-### 5.3 Repository and tool workflows
+Primary: [`bodhan-ai/indic-translate`](https://huggingface.co/bodhan-ai/indic-translate), locally run using the structural validation approach in `spark_cpt/i5_translate.py`. Fallback: [`ai4bharat/indictrans2-en-indic-1B`](https://huggingface.co/ai4bharat/indictrans2-en-indic-1B) with its inference pipeline. No paid hosted translation API.
 
-Translate **issue/user/customer prose only**. Keep byte-identical:
+- **Math:** translate questions and user-facing final responses, not the stored gold. Preserve numbers, units, equations, variables, relations, option labels, and delimiters; normalize native digits before comparison. Re-run strict math verification on the translated answer and independently sample the student on the translated question.
+- **Indic reasoning:** retain either native reasoning or measured mixed reasoning with a native final response. Do not force English reasoning on every Updesh/DeepMath example.
+- **Repository:** translate only issue/user prose from `nebius/SWE-rebench`, `R2E-Gym-Lite`, and `SWE-smith`. Preserve code, identifiers, paths, patches, commands, stack traces, tests, observations, tool arguments, and state byte-for-byte. Re-execute and verify in the sanitized environment.
+- **Agent/tool:** translate user/customer prose from `agent_rl`, `xlam-function-calling-60k`, and `Nemotron-SFT-Agentic-v2 interactive_agent`; preserve tool names, JSON keys, arguments, observations, and expected state transitions.
+- **General:** preserve JSON structure, section/count/language constraints, and reading evidence. Drop English-only wordplay, spelling, capitalization, and grammar constraints.
+- **Quality:** start with 35 translated examples per language: 10 math, 10 reading/instruction, 10 tool, 5 repository. Reject on math mismatch, code/tool mutation, wrong language/script, unsupported reading answer, broken context, or execution mismatch. Use native/fluent review for a stratified sample where possible; an LLM judge alone is not a naturalness certificate.
 
-- source code, patches, file paths, identifiers, stack traces, commands, diffs, tests, expected outputs;
-- tool names, schemas, JSON keys, argument values with programmatic meaning, and tool observations;
-- parser/EOS/chat boundaries and environment state.
+## 5. Evaluation sources and exclusions
 
-Validate the translated issue independently for specification fidelity. Then rerun the student/parent in the same sanitized environment and keep only trajectories with exact replay, source-only patches, F2P/P2P, regression, and no-history-mining evidence. Never translate the reference patch into the prompt or claim that a translated issue has been solved because the English source trajectory passed.
+Keep these **out of every training, translation-source, and recipe-selection pool** except a separately declared development split:
 
-### 5.4 Quality and acceptance
+- [`ai4bharat/indic-gsm8k`](https://huggingface.co/datasets/ai4bharat/indic-gsm8k)
+- [`ai4bharat/indic-math-500`](https://huggingface.co/datasets/ai4bharat/indic-math-500)
+- [`ai4bharat/indic-mmlu-pro`](https://huggingface.co/datasets/ai4bharat/indic-mmlu-pro)
+- [`ai4bharat/MILU-1.5`](https://huggingface.co/datasets/ai4bharat/MILU-1.5)
+- [`ai4bharat/IndicIFEval`](https://huggingface.co/datasets/ai4bharat/IndicIFEval)
+- [`ai4bharat/IN22-Gen`](https://huggingface.co/datasets/ai4bharat/IN22-Gen) and `IN22-Conv`
+- [`SWE-bench/SWE-bench_Verified`](https://huggingface.co/datasets/SWE-bench/SWE-bench_Verified)
+- Public `MATH-500`, GSM8K test, HumanEval, MBPP, BFCL, and existing Spark diagnostic suites.
 
-- Start with **35 examples per language**: 10 math, 10 reading/instruction, 10 tool, 5 repository. Test round-trip structure, numerical equivalence, script fidelity, and execution.
-- Review a stratified sample with fluent/native reviewers if available. An LLM judge alone is not a native-naturalness certificate.
-- Fail closed on math/number/label mismatch, code/tool mutation, wrong output language, unsupported reading answer, context overflow, or execution mismatch.
-- Store accepted and rejected translations, translator/revision hashes, source lineage, quality checks, and license receipts **outside Git**.
+Use roughly **50–100 math tasks per language plus 500–750 English**, **96–128 repository tasks**, **96–128 agent/terminal tasks**, and **200–300 retention attempts per language across all modes**. A final new-family math bank needs 64 privately held difficult families with up to 64 samples/model. Public scores remain contamination-unbounded diagnostics.
 
-## 6. Evaluation and holdout budget
+## 6. First real pilot and scaling order
 
-Freeze development and final sets before translating training data. Exclude exact families, repository/fork networks, near duplicates, and their known derivatives from all training channels.
+The first **500 admitted examples** are:
 
-| Track | Starting scale | Purpose |
-|---|---:|---|
-| Math development | 50–100 tasks per language plus 500–750 English | Accuracy, closure, length, pass@k, native fidelity, new/lost families. Use 4–16 samples depending on task difficulty. |
-| Repository development | 96–128 tasks across repository-disjoint and same-repository-future strata | Clean apply, F2P/P2P, broader regression, localization, recovery, looping, patch size. 4 samples/task where affordable. |
-| Agent/terminal development | 96–128 tasks plus all seven languages | Tool validity, state, recovery, safe writes, completion, native user-facing language. |
-| Indic retention | 200–300 tasks per language across reading, knowledge, instructions, translation, math, tools, and all three modes | Per-language/mode noninferiority against the exact parent. Do not pool languages into one favorable average. |
-| Final new-family math | 64 difficult families with up to 64 samples/model | “Not observed at baseline n,” reproducible candidate success, and pass@k coverage—not one lucky response. |
-| Translation/dev checks | 35 per language initially; reserve native and translated strata | Translation quality, script fidelity, instruction preservation, and native final-response behavior. |
+- 75 `DeepMath-103K` and 25 verified Spark math examples;
+- 75 `nebius/SWE-rebench-openhands-trajectories`, 50 `R2EGym-SFT-Trajectories`, and 25 `SWE-smith-trajectories xml`;
+- 50 deterministic `agent_rl`, 25 `xlam-function-calling-60k`, and 25 `Nemotron-SFT-Agentic-v2 interactive_agent` examples;
+- 50 `Updesh_beta` and 25 `aya_dataset` native examples spread across the seven languages;
+- 50 `Nemotron-SFT-Instruction-Following-Chat-v2` and 25 `Dolci-Instruct-SFT` replay examples.
 
-Evaluation-only resources such as Indic-GSM8K, Indic-MATH-500, IN22, SWE-bench Verified, MMLU/MMLU-Pro/Indic variants, and existing Spark diagnostic suites remain excluded from training and translation-source pools. Public contamination remains unaudited; primary claims need fresh held-out families and reproducible verification.
+Then add **350 Indic examples**: 50 per language spanning `Updesh math`, `rc`, `dialog_gen`, `translation_enxx/xxen`, and native `agent_rl` workflows.
 
-## 7. Data engineering order
+For 500→1K scaling, add **350–500 repository examples** emphasizing repository diversity from `SWE-rebench-openhands-trajectories`, `R2EGym-SFT-Trajectories`, and `SWE-smith-trajectories`. Prepare **200 prompt-only math/agent tasks** from `DeepMath-103K`, `DAPO-Math-17k`, `agent_rl`, and `xlam-function-calling-60k` for fresh rollout generation. Hold out 35 translation/quality probes per language separately from all training derivatives.
 
-1. **Inventory and license admission:** exact source revision, file hash, upstream license, trajectory/model provenance, and intended-use terms.
-2. **Freeze splits:** repository/fork network, task family, time, native/translated derivatives, and final evaluation exclusions.
-3. **English/core smoke set:** 500 examples with exact Spark rendering and assistant-only masks.
-4. **Indic smoke translation:** 35 per language with automated structural checks and review; reject broken categories rather than filling them blindly.
-5. **Admission at scale:** execution, replay, source-only patch, math verification, script/fidelity, 32K context, and contamination gates.
-6. **Pilot 500 → 1K → 2K → 4K:** compare plain verified SFT against curated RFT at matched target tokens and wall-clock. Track every language and domain separately.
-7. **Selective RL and CRR:** only after the SFT policy produces valid actions and the actual repository/agent verifier works. Compare against the best RFT checkpoint at equal total cost.
-8. **Final evaluation:** untouched tasks, fixed decoding/scaffold, paired task/seed comparisons, and per-cell retention gates.
-
-## 8. Practical data target for the first real pilot
-
-A reasonable first campaign artifact is **500 total admitted examples**:
-
-- **100 English/math examples**, with exact gold verification and native 32K rendering.
-- **150 repository repair trajectories**, execution verified and source-only.
-- **100 general agent/tool examples**, including deterministic recovery.
-- **75 Indic retention examples**, distributed as evenly as available across the seven languages and reading/instruction/translation/tool categories.
-- **75 English/general replay examples**, with exact parent grammar and off/low/high behavior.
-
-Then use **350 additional Indic examples**—50 per language spanning math, reading, instructions, translation, and tools—as the first explicit per-language acquisition increment. Do not pool them into one multilingual score.
-
-For the 500→1K scaling comparison, add **350–500 repository examples** emphasizing more repository diversity, not more copies of the same issue. Prepare **200 prompt-only math/agent tasks** for measured rollout generation; they are not verified answers in advance. Hold out **35 translation/quality probes per language**, separate from every training source and derivative.
-
-Only expand toward the full 5,800 SFT and 1,400 RL prompt budget after the smoke set demonstrates exact rendering, reliable verifiers, acceptable native fidelity, and measured native throughput/cost. Do not schedule the seven-day training campaign from these raw counts alone.
+Scale toward 5,800 SFT examples and 1,400 RL prompts only after exact rendering, reliable execution/math verification, acceptable native fidelity, and measured native throughput are demonstrated. More rows are not a substitute for better task coverage or stronger verification.
