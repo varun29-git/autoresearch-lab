@@ -14,6 +14,8 @@ in `LEGACY_RESULTS.md`.
 
 | Task / metric | Baseline | Repaired | Delta | McNemar p | Transition notes |
 |---|---:|---:|---:|---:|---|
+| math500:raw | 0.5220 | 0.5840 | +0.0620 | 0.0006 | +56 / -25 |
+| math500:stop_gated | 0.4580 | 0.5620 | +0.1040 | 0.0000 | +70 / -18 |
 | gsm8k:raw | 0.7506 | 0.8302 | +0.0796 | 0.0000 | +171 / -66 |
 | gsm8k:stop_gated | 0.7301 | 0.8287 | +0.0986 | 0.0000 | +189 / -59 |
 | ifbench:raw | 0.2400 | 0.3100 | +0.0700 | 0.0127 | +46 / -25 |
