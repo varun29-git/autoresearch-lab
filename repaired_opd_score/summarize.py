@@ -18,7 +18,12 @@ import boto3
 
 BUCKET = "sias-indic-pipeline"
 PREFIX = "scratch/repaired-opd-antidoom-20261207"
-TAGS = ("mmlu-a", "mmlu-b", "gsm-en", "gsm-indic-a", "gsm-indic-b", "math500-32k")
+TAGS = (
+    "mmlu-a", "mmlu-b", "gsm-en", "gsm-indic-a", "gsm-indic-b", "math500-32k",
+    "code-a", "reasoning-a", "reasoning-b", "math-sample", "baseline-core",
+    "indic-nlu-a", "indic-nlu-b", "belebele-a", "belebele-b",
+    "baseline-mmlu", "baseline-math",
+)
 HERE = Path(__file__).resolve().parent
 FETCH = HERE / "fetched"
 MODEL_NAME = "repaired_opd_antidoom_20261206"
