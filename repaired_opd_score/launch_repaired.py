@@ -108,7 +108,7 @@ def specifications():
              tasks="ifbench,indic_ifeval,indic_identity,flores_indic",
              cap=CONTEXT_SHORT, env={"NEED_IFBENCH": "1", "FLORES_N": "128"}),
         dict(tag="math-sample", suite="math_sample", cap=CONTEXT_SHORT,
-             env={"MATH_SAMPLES": "4", "MATH_LIMIT": "500"}),
+             env={"MATH_SAMPLES": "4", "MATH_LIMIT": "100"}),
         dict(tag="baseline-core", suite="chat", model="baseline",
              tasks="gsm8k_think,humaneval,mbpp", cap=CONTEXT_SHORT,
              env={"GSM_N": "250"}),
