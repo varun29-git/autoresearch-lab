@@ -1474,5 +1474,329 @@
       },
       "code_hash": null
     }
+  },
+  "ifeval:raw": {
+    "task": "ifeval",
+    "metric": "raw",
+    "n_paired": 541,
+    "baseline_rate": 0.4769,
+    "repaired_rate": 0.7911,
+    "transitions": {
+      "unchanged_incorrect": 92,
+      "unchanged_correct": 237,
+      "gained_correct": 191,
+      "lost_correct": 21
+    },
+    "mcnemar": {
+      "gained": 191,
+      "lost": 21,
+      "z": 11.6756,
+      "p": 0.0
+    },
+    "delta_finished_rate": {
+      "delta": 0.5638,
+      "lo": 0.5231,
+      "hi": 0.6081
+    },
+    "delta_capped_rate": {
+      "delta": -0.5638,
+      "lo": -0.6081,
+      "hi": -0.5231
+    },
+    "delta_generated_tokens": {
+      "delta": -8099.2902,
+      "lo": -8659.8503,
+      "hi": -7561.2902
+    },
+    "baseline_summary": {
+      "task": "ifeval",
+      "protocol_version": "clean-v1",
+      "n_rows": 541,
+      "samples": 1,
+      "n_generations": 541,
+      "finished_rate": 0.3309,
+      "eos_rate": 0.3309,
+      "closed_rate": 0.3327,
+      "capped_rate": 0.6691,
+      "avg_generated_tokens": 11905.8,
+      "raw_strict": 0.4769,
+      "stop_gated_strict": 0.3105,
+      "raw_loose": 0.4861,
+      "stop_gated_loose": 0.3124,
+      "model": "s3://nemotron-training-data-us-east-1/spark-cpt/antidoom-opd-20261206/model/",
+      "model_sha256": "428f04df18b5ee623fcd9a733e87204672673a7f8068c7b991919524f114e558",
+      "context": 16384,
+      "requested_cap": 16384,
+      "temperature": 0.0,
+      "top_p": 1.0,
+      "thinking": "high",
+      "engine_args": {
+        "max_model_len": 16384,
+        "gpu_memory_utilization": 0.94,
+        "max_num_seqs": 512,
+        "max_num_batched_tokens": 16384,
+        "enforce_eager": false,
+        "enable_prefix_caching": true,
+        "enable_chunked_prefill": true,
+        "generation_config": "vllm",
+        "async_scheduling": true,
+        "seed": 0,
+        "kv_cache_dtype": "auto",
+        "compilation_config": {
+          "mode": 3,
+          "cudagraph_capture_sizes": [
+            1,
+            2,
+            4,
+            8,
+            16,
+            32,
+            64,
+            96,
+            128,
+            160,
+            192,
+            256,
+            320,
+            384,
+            448,
+            512
+          ],
+          "inductor_compile_config": {
+            "combo_kernels": true,
+            "benchmark_combo_kernel": true
+          }
+        },
+        "dtype": "bfloat16",
+        "trust_remote_code": true
+      },
+      "code_hash": "legacy"
+    },
+    "repaired_summary": {
+      "task": "ifeval",
+      "protocol_version": "clean-v1",
+      "n_rows": 541,
+      "samples": 1,
+      "n_generations": 541,
+      "finished_rate": 0.8946,
+      "eos_rate": 0.8946,
+      "closed_rate": 0.8983,
+      "capped_rate": 0.1054,
+      "avg_generated_tokens": 3806.5,
+      "raw_strict": 0.7911,
+      "stop_gated_strict": 0.7671,
+      "raw_loose": 0.8152,
+      "stop_gated_loose": 0.7893,
+      "model": "s3://nemotron-training-data-us-east-1/spark-cpt/antidoom-opd-20261206/release-format-20261206/model/",
+      "model_sha256": "9b342bcbe528c4ad6c0d1736afd8776599379e9a3393589f8084fce0e11e1607",
+      "context": 16384,
+      "requested_cap": 16384,
+      "temperature": 0.0,
+      "top_p": 1.0,
+      "thinking": "high",
+      "engine_args": {
+        "max_model_len": 16384,
+        "gpu_memory_utilization": 0.94,
+        "max_num_seqs": 512,
+        "max_num_batched_tokens": 16384,
+        "enforce_eager": false,
+        "enable_prefix_caching": true,
+        "enable_chunked_prefill": true,
+        "generation_config": "vllm",
+        "async_scheduling": true,
+        "seed": 0,
+        "kv_cache_dtype": "auto",
+        "compilation_config": {
+          "mode": 3,
+          "cudagraph_capture_sizes": [
+            1,
+            2,
+            4,
+            8,
+            16,
+            32,
+            64,
+            96,
+            128,
+            160,
+            192,
+            256,
+            320,
+            384,
+            448,
+            512
+          ],
+          "inductor_compile_config": {
+            "combo_kernels": true,
+            "benchmark_combo_kernel": true
+          }
+        },
+        "dtype": "bfloat16",
+        "trust_remote_code": true
+      },
+      "code_hash": null
+    }
+  },
+  "ifeval:stop_gated": {
+    "task": "ifeval",
+    "metric": "stop_gated",
+    "n_paired": 541,
+    "baseline_rate": 0.3105,
+    "repaired_rate": 0.7671,
+    "transitions": {
+      "unchanged_incorrect": 113,
+      "unchanged_correct": 155,
+      "gained_correct": 260,
+      "lost_correct": 13
+    },
+    "mcnemar": {
+      "gained": 260,
+      "lost": 13,
+      "z": 14.9491,
+      "p": 0.0
+    },
+    "delta_finished_rate": {
+      "delta": 0.5638,
+      "lo": 0.5231,
+      "hi": 0.6081
+    },
+    "delta_capped_rate": {
+      "delta": -0.5638,
+      "lo": -0.6081,
+      "hi": -0.5231
+    },
+    "delta_generated_tokens": {
+      "delta": -8099.2902,
+      "lo": -8659.8503,
+      "hi": -7561.2902
+    },
+    "baseline_summary": {
+      "task": "ifeval",
+      "protocol_version": "clean-v1",
+      "n_rows": 541,
+      "samples": 1,
+      "n_generations": 541,
+      "finished_rate": 0.3309,
+      "eos_rate": 0.3309,
+      "closed_rate": 0.3327,
+      "capped_rate": 0.6691,
+      "avg_generated_tokens": 11905.8,
+      "raw_strict": 0.4769,
+      "stop_gated_strict": 0.3105,
+      "raw_loose": 0.4861,
+      "stop_gated_loose": 0.3124,
+      "model": "s3://nemotron-training-data-us-east-1/spark-cpt/antidoom-opd-20261206/model/",
+      "model_sha256": "428f04df18b5ee623fcd9a733e87204672673a7f8068c7b991919524f114e558",
+      "context": 16384,
+      "requested_cap": 16384,
+      "temperature": 0.0,
+      "top_p": 1.0,
+      "thinking": "high",
+      "engine_args": {
+        "max_model_len": 16384,
+        "gpu_memory_utilization": 0.94,
+        "max_num_seqs": 512,
+        "max_num_batched_tokens": 16384,
+        "enforce_eager": false,
+        "enable_prefix_caching": true,
+        "enable_chunked_prefill": true,
+        "generation_config": "vllm",
+        "async_scheduling": true,
+        "seed": 0,
+        "kv_cache_dtype": "auto",
+        "compilation_config": {
+          "mode": 3,
+          "cudagraph_capture_sizes": [
+            1,
+            2,
+            4,
+            8,
+            16,
+            32,
+            64,
+            96,
+            128,
+            160,
+            192,
+            256,
+            320,
+            384,
+            448,
+            512
+          ],
+          "inductor_compile_config": {
+            "combo_kernels": true,
+            "benchmark_combo_kernel": true
+          }
+        },
+        "dtype": "bfloat16",
+        "trust_remote_code": true
+      },
+      "code_hash": "legacy"
+    },
+    "repaired_summary": {
+      "task": "ifeval",
+      "protocol_version": "clean-v1",
+      "n_rows": 541,
+      "samples": 1,
+      "n_generations": 541,
+      "finished_rate": 0.8946,
+      "eos_rate": 0.8946,
+      "closed_rate": 0.8983,
+      "capped_rate": 0.1054,
+      "avg_generated_tokens": 3806.5,
+      "raw_strict": 0.7911,
+      "stop_gated_strict": 0.7671,
+      "raw_loose": 0.8152,
+      "stop_gated_loose": 0.7893,
+      "model": "s3://nemotron-training-data-us-east-1/spark-cpt/antidoom-opd-20261206/release-format-20261206/model/",
+      "model_sha256": "9b342bcbe528c4ad6c0d1736afd8776599379e9a3393589f8084fce0e11e1607",
+      "context": 16384,
+      "requested_cap": 16384,
+      "temperature": 0.0,
+      "top_p": 1.0,
+      "thinking": "high",
+      "engine_args": {
+        "max_model_len": 16384,
+        "gpu_memory_utilization": 0.94,
+        "max_num_seqs": 512,
+        "max_num_batched_tokens": 16384,
+        "enforce_eager": false,
+        "enable_prefix_caching": true,
+        "enable_chunked_prefill": true,
+        "generation_config": "vllm",
+        "async_scheduling": true,
+        "seed": 0,
+        "kv_cache_dtype": "auto",
+        "compilation_config": {
+          "mode": 3,
+          "cudagraph_capture_sizes": [
+            1,
+            2,
+            4,
+            8,
+            16,
+            32,
+            64,
+            96,
+            128,
+            160,
+            192,
+            256,
+            320,
+            384,
+            448,
+            512
+          ],
+          "inductor_compile_config": {
+            "combo_kernels": true,
+            "benchmark_combo_kernel": true
+          }
+        },
+        "dtype": "bfloat16",
+        "trust_remote_code": true
+      },
+      "code_hash": null
+    }
   }
 }

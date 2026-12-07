@@ -24,6 +24,8 @@ in `LEGACY_RESULTS.md`.
 | bfcl:stop_gated | 0.7844 | 0.8203 | +0.0359 | 0.0043 | +44 / -21 |
 | sampled-math:raw | 0.5775 | 0.5425 | -0.0350 | 0.0348 | +15 / -29 |
 | sampled-math:stop_gated | 0.5375 | 0.5100 | -0.0275 | 0.0858 | +15 / -26 |
+| ifeval:raw | 0.4769 | 0.7911 | +0.3142 | 0.0000 | +191 / -21 |
+| ifeval:stop_gated | 0.3105 | 0.7671 | +0.4566 | 0.0000 | +260 / -13 |
 
 ## Interpretation rules
 
