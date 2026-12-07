@@ -1,6 +1,6 @@
 # Terminus 1.5B: What Trantor forgot
 
-**Gullu, Multi, and Mu: a multilingual model with controllable reasoning**
+**Agentic, Multilingual Model to run on Local Devices**
 
 **Compact Intelligence — December 2026**
 
