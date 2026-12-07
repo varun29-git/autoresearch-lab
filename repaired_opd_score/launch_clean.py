@@ -56,6 +56,18 @@ def specs() -> list[dict]:
                  "CLEAN_LIMIT": "100", "CLEAN_SAMPLES": "4",
                  "CLEAN_TEMPERATURE": "1", "CLEAN_TOP_P": "0.95", "CLEAN_SEED": "1234"},
         ))
+    for model in ("release", "baseline"):
+        for task in ("milu", "arc_indic", "belebele_indic"):
+            out.append(dict(
+                tag=f"ab-{task}-{model}-a", suite="clean_indic", model=model,
+                langs="hi,bn,ta,te", cap=L.CONTEXT_SHORT,
+                env={"INDIC_TASK": task, "CLEAN_CAP": str(L.CONTEXT_SHORT)},
+            ))
+            out.append(dict(
+                tag=f"ab-{task}-{model}-b", suite="clean_indic", model=model,
+                langs="mr,gu,kn", cap=L.CONTEXT_SHORT,
+                env={"INDIC_TASK": task, "CLEAN_CAP": str(L.CONTEXT_SHORT)},
+            ))
     return out
 
 

@@ -110,6 +110,13 @@ def run_clean():
     return _out()
 
 
+def run_clean_indic():
+    import run_clean_indic as dispatcher
+
+    dispatcher.main()
+    return _out()
+
+
 SUITES = {
     "mmlu": run_mmlu,
     "gsm": run_chat,
@@ -119,18 +126,25 @@ SUITES = {
     "ifbench_diag": run_ifbench_diag,
     "bfcl_extra": run_bfcl_extra,
     "clean": run_clean,
+    "clean_indic": run_clean_indic,
 }
 
 
 def _validate(suite: str, out: Path) -> None:
     """Reject empty or partial suites before writing any completion receipt."""
     required = []
-    if suite in ("math_sample", "ifbench_diag", "bfcl_extra", "clean"):
+    if suite in ("math_sample", "ifbench_diag", "bfcl_extra", "clean", "clean_indic"):
         required = ["final.json"]
         if suite == "clean":
             data = json.loads((out / "final.json").read_text())
             if not data.get("summary", {}).get("n_generations"):
                 raise RuntimeError("clean suite produced zero generations")
+        if suite == "clean_indic":
+            data = json.loads((out / "final.json").read_text())
+            requested = set(os.environ.get("EVAL_LANGS", "").split(","))
+            actual = set(data.get("summary", {}).get("cells", {}))
+            if not requested.issubset(actual) or not data.get("summary", {}).get("n"):
+                raise RuntimeError(f"missing Indic cells: {sorted(requested - actual)}")
     elif suite == "math":
         required = ["final.json"]
     elif suite == "mmlu":
@@ -160,7 +174,7 @@ def main():
     suite = os.environ["SUITE"]
     if suite not in SUITES:
         raise SystemExit(f"unknown suite: {suite}")
-    engine = _engine() if suite in ("mmlu", "gsm", "chat", "bfcl_extra") else None
+    engine = _engine() if suite in ("mmlu", "gsm", "chat", "bfcl_extra", "clean_indic") else None
     tasks = os.environ.get("EVAL_MMLU_TASKS") or os.environ.get("EVAL_GSM_TASKS")
     print(json.dumps({"suite": suite, "tag": os.environ.get("EVAL_TAG"),
                       "engine": engine, "thinking": "high", "tasks": tasks}), flush=True)
