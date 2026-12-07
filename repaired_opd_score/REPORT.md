@@ -74,6 +74,32 @@ For orientation only:
   GSM8K and IFEval are above the published Param2, Krutrim-2, and BharatGPT-3B
   values. No vendor in this set publishes Belebele.
 
+### Dhīr (ZenteiQ) comparison
+
+ZenteiQ's Dhīr 2B (2.03B dense) and Dhīr 5B MoE (5.09B total / 1.79B active)
+are the closest published Indic models. Their card reports MILU 41.6 (5B),
+Belebele 60.1 (5B) / 53.6 (2B), IFEval strict 70.6 / 70.4, GSM8K 70.8 / 61.3,
+and BFCL v3 AST 76.3 / 72.4.
+
+Our clean numbers are MILU 51.84, Belebele 75.70, IFEval strict 79.11, GSM8K
+83.02, and BFCL v3 multiple/parallel/irrelevance 82.19. On every one of those
+benchmarks our clean number is higher, but the protocols are not matched: our
+MILU is 7-language 5-shot generation, our Belebele is 7-language 0-shot, and
+our BFCL category set differs from Dhīr's AST checker. These are encouraging,
+not settled wins.
+
+Two corrections to the deck numbers: our clean ARC-Indic is **71.30**, not
+84.36, and our clean BFCL is **82.19**, not 88.0–90.5. The higher figures are
+not in the clean artifacts; if they come from a subset or a legacy run, they
+must be labeled as such.
+
+The memory claim also needs care. The released OPD checkpoint is BF16 (3.4 GB).
+The "under 400 MB via 1.58-bit ternary weights" figure belongs to the planned
+Terminus ternary-QAT path, not to this release; `spark_paper/PAPER_COMPLETION.md`
+explicitly says the Spark-derived model does not claim ternary QAT. Do not put
+the 400 MB figure next to Dhīr's 1.21 GB 4-bit footprint unless a ternary export
+is produced and measured.
+
 The rerun spec in `external/rerun_specs.json` is retained for future work but
 was not executed. No GPU was launched, and no training or H100 is involved.
 

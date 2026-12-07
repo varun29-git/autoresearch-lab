@@ -31,6 +31,8 @@ MODELS = {
     "bharatgpt-3b-indic": "CoRover/BharatGPT-3B-Indic",
     "sarvam-m": "sarvamai/sarvam-m",
     "indicgemma-2b": "Telugu-LLM-Labs/Indic-gemma-2b-finetuned-sft-Navarasa-2.0",
+    "dhir-2b": "zenteiq-ai/Dhir-2B",
+    "dhir-5b-a1.7b": "zenteiq-ai/Dhir-5B-A1.7B",
     "minicpm5-2b": "openbmb/MiniCPM5-2B",
     "deepseek-r1-distill-qwen-1.5b": "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
     "xlam-2-1b-fc-r": "Salesforce/xLAM-2-1b-fc-r",

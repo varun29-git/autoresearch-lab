@@ -146,6 +146,13 @@ def render_matrix(title: str, models: list[tuple[str, str]], cols: list[tuple[st
     return "\n".join(lines)
 
 
+def dhir_value(rows: list[dict], model: str, benchmark: str) -> str:
+    for row in rows:
+        if row["model"] == model and row["benchmark"] == benchmark:
+            return f"{row['score']:g}"
+    return "—"
+
+
 def main() -> None:
     data = load()
     rows = data["rows"]
@@ -169,6 +176,22 @@ def main() -> None:
                       "No vendor in this set publishes Belebele, so that column is omitted. Our MMLU-Hi is legacy-assisted and not shown."),
         render_matrix("Specialist upper bounds", SPECIALIST, SPECIALIST_COLS, rows, ours,
                       "DeepSeek-R1-Distill-1.5B reports AIME 2024 28.9, not AIME 2025. xLAM-2-1B shows BFCL v3 only as an image, so no numeric cell is available."),
+        "### Dhīr (ZenteiQ) published comparison",
+        "",
+        "| Benchmark | Ours (clean) | Dhīr 2B | Dhīr 5B MoE | Protocol note |",
+        "|---|---:|---:|---:|---|",
+        f"| MILU | {ours['results']['milu']['pooled']:g} | — | {dhir_value(rows, 'dhir-5b-a1.7b', 'milu')} | Ours: 7 languages, 5-shot generation. Dhīr protocol not stated. |",
+        f"| Belebele | {ours['results']['belebele']['pooled']:g} | {dhir_value(rows, 'dhir-2b', 'belebele')} | {dhir_value(rows, 'dhir-5b-a1.7b', 'belebele')} | Ours: 7 languages, 0-shot. Dhīr: 20 languages. |",
+        f"| IFEval strict | {ours['results']['ifeval']['strict']:g} | {dhir_value(rows, 'dhir-2b', 'ifeval')} | {dhir_value(rows, 'dhir-5b-a1.7b', 'ifeval')} | English strict; harness may differ. |",
+        f"| GSM8K | {ours['results']['gsm8k']['raw']:g} | {dhir_value(rows, 'dhir-2b', 'gsm8k')} | {dhir_value(rows, 'dhir-5b-a1.7b', 'gsm8k')} | English; shots and CoT not stated. |",
+        f"| BFCL v3 | {ours['results']['bfcl_v3_categories']['raw']:g} (multiple/parallel/irrelevance) | {dhir_value(rows, 'dhir-2b', 'bfcl_v3')} (AST) | {dhir_value(rows, 'dhir-5b-a1.7b', 'bfcl_v3')} (AST) | Category sets differ; not a matched score. |",
+        f"| MATH-500 | {ours['results']['math500']['raw']:g} | — | — | Dhīr does not report MATH-500. |",
+        f"| HumanEval + MBPP | — | {dhir_value(rows, 'dhir-2b', 'humaneval_mbpp')} | {dhir_value(rows, 'dhir-5b-a1.7b', 'humaneval_mbpp')} | Not in our clean suite. |",
+        "",
+        "Dhīr's card explicitly states that neither model has a reasoning mode and makes no",
+        "scientific or engineering reasoning claim. Our checkpoint emits `<think>` traces,",
+        "so the comparison is capability-asymmetric as well as protocol-mismatched.",
+        "",
         "## Source conflicts",
         "",
         "| Model | Benchmark | Values | Sources | Spread | Note |",

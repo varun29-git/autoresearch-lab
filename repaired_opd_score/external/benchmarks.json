@@ -2041,6 +2041,308 @@
       "published_numbers": false,
       "benchmarks": {}
     },
+    "dhir-2b": {
+      "repo": "zenteiq-ai/Dhir-2B",
+      "params": "2.03B",
+      "license": "Apache-2.0",
+      "family": "indic",
+      "source_card": "external/model_cards/dhir-2b.md",
+      "source_url": "https://huggingface.co/zenteiq-ai/Dhir-2B",
+      "published_numbers": true,
+      "benchmarks": {
+        "belebele": [
+          {
+            "score": 53.6,
+            "metric": "accuracy",
+            "protocol": "ZenteiQ card, 20 languages",
+            "source_card": "dhir-2b.md",
+            "comparability": "protocol-mismatch",
+            "notes": "Vendor table."
+          }
+        ],
+        "ifeval": [
+          {
+            "score": 70.4,
+            "metric": "strict",
+            "protocol": "ZenteiQ card, English strict",
+            "source_card": "dhir-2b.md",
+            "comparability": "protocol-mismatch",
+            "notes": "Vendor table."
+          }
+        ],
+        "gsm8k": [
+          {
+            "score": 61.3,
+            "metric": "accuracy",
+            "protocol": "ZenteiQ card, English",
+            "source_card": "dhir-2b.md",
+            "comparability": "protocol-mismatch",
+            "notes": "Vendor table."
+          }
+        ],
+        "bfcl_v3": [
+          {
+            "score": 72.4,
+            "metric": "accuracy",
+            "protocol": "ZenteiQ card, BFCL v3 AST checker",
+            "source_card": "dhir-2b.md",
+            "comparability": "protocol-mismatch",
+            "notes": "Vendor table."
+          }
+        ],
+        "humaneval_mbpp": [
+          {
+            "score": 45.1,
+            "metric": "pass@1",
+            "protocol": "ZenteiQ card, combined",
+            "source_card": "dhir-2b.md",
+            "comparability": "published-only",
+            "notes": "Combined MBPP + HumanEval."
+          }
+        ],
+        "indiccopa": [
+          {
+            "score": 64.1,
+            "metric": "accuracy",
+            "protocol": "ZenteiQ card, 19 languages",
+            "source_card": "dhir-2b.md",
+            "comparability": "published-only",
+            "notes": "Vendor table."
+          }
+        ],
+        "xnli": [
+          {
+            "score": 44.6,
+            "metric": "accuracy",
+            "protocol": "ZenteiQ card",
+            "source_card": "dhir-2b.md",
+            "comparability": "published-only",
+            "notes": "Vendor table."
+          }
+        ],
+        "flores": [
+          {
+            "score": 50.8,
+            "metric": "chrf",
+            "protocol": "ZenteiQ card, 24 directions",
+            "source_card": "dhir-2b.md",
+            "comparability": "published-only",
+            "notes": "chrF, not accuracy."
+          }
+        ],
+        "crosssum": [
+          {
+            "score": 19.0,
+            "metric": "chrf",
+            "protocol": "ZenteiQ card, 13 languages",
+            "source_card": "dhir-2b.md",
+            "comparability": "published-only",
+            "notes": "chrF, not accuracy."
+          }
+        ],
+        "indicqa": [
+          {
+            "score": 60.7,
+            "metric": "f1",
+            "protocol": "ZenteiQ card, 11 languages",
+            "source_card": "dhir-2b.md",
+            "comparability": "published-only",
+            "notes": "Token F1, not accuracy."
+          }
+        ],
+        "xquad_in": [
+          {
+            "score": 60.3,
+            "metric": "f1",
+            "protocol": "ZenteiQ card, 13 languages",
+            "source_card": "dhir-2b.md",
+            "comparability": "published-only",
+            "notes": "Token F1, not accuracy."
+          }
+        ],
+        "xorqa_in": [
+          {
+            "score": 34.3,
+            "metric": "f1",
+            "protocol": "ZenteiQ card, 13 languages",
+            "source_card": "dhir-2b.md",
+            "comparability": "published-only",
+            "notes": "Token F1, not accuracy."
+          }
+        ],
+        "indicsentiment": [
+          {
+            "score": 95.9,
+            "metric": "accuracy",
+            "protocol": "ZenteiQ card, 14 languages",
+            "source_card": "dhir-2b.md",
+            "comparability": "published-only",
+            "notes": "Vendor table."
+          }
+        ]
+      }
+    },
+    "dhir-5b-a1.7b": {
+      "repo": "zenteiq-ai/Dhir-5B-A1.7B",
+      "params": "5.09B total / 1.79B active",
+      "license": "Apache-2.0",
+      "family": "indic",
+      "source_card": "external/model_cards/dhir-5b-a1.7b.md",
+      "source_url": "https://huggingface.co/zenteiq-ai/Dhir-5B-A1.7B",
+      "published_numbers": true,
+      "benchmarks": {
+        "belebele": [
+          {
+            "score": 60.1,
+            "metric": "accuracy",
+            "protocol": "ZenteiQ card, 20 languages",
+            "source_card": "dhir-5b-a1.7b.md",
+            "comparability": "protocol-mismatch",
+            "notes": "Vendor table."
+          }
+        ],
+        "include": [
+          {
+            "score": 40.0,
+            "metric": "accuracy",
+            "protocol": "ZenteiQ card",
+            "source_card": "dhir-5b-a1.7b.md",
+            "comparability": "published-only",
+            "notes": "Vendor table."
+          }
+        ],
+        "milu": [
+          {
+            "score": 41.6,
+            "metric": "accuracy",
+            "protocol": "ZenteiQ card",
+            "source_card": "dhir-5b-a1.7b.md",
+            "comparability": "protocol-mismatch",
+            "notes": "Protocol not stated."
+          }
+        ],
+        "ifeval": [
+          {
+            "score": 70.6,
+            "metric": "strict",
+            "protocol": "ZenteiQ card, English strict",
+            "source_card": "dhir-5b-a1.7b.md",
+            "comparability": "protocol-mismatch",
+            "notes": "Vendor table."
+          }
+        ],
+        "gsm8k": [
+          {
+            "score": 70.8,
+            "metric": "accuracy",
+            "protocol": "ZenteiQ card, English",
+            "source_card": "dhir-5b-a1.7b.md",
+            "comparability": "protocol-mismatch",
+            "notes": "Vendor table."
+          }
+        ],
+        "mgsm": [
+          {
+            "score": 45.6,
+            "metric": "accuracy",
+            "protocol": "ZenteiQ card, Indian languages",
+            "source_card": "dhir-5b-a1.7b.md",
+            "comparability": "published-only",
+            "notes": "Vendor table."
+          }
+        ],
+        "bfcl_v3": [
+          {
+            "score": 76.3,
+            "metric": "accuracy",
+            "protocol": "ZenteiQ card, BFCL v3 AST checker",
+            "source_card": "dhir-5b-a1.7b.md",
+            "comparability": "protocol-mismatch",
+            "notes": "Vendor table."
+          }
+        ],
+        "humaneval_mbpp": [
+          {
+            "score": 56.5,
+            "metric": "pass@1",
+            "protocol": "ZenteiQ card, combined",
+            "source_card": "dhir-5b-a1.7b.md",
+            "comparability": "published-only",
+            "notes": "Combined MBPP + HumanEval."
+          }
+        ],
+        "indiccopa": [
+          {
+            "score": 62.8,
+            "metric": "accuracy",
+            "protocol": "ZenteiQ card, 19 languages",
+            "source_card": "dhir-5b-a1.7b.md",
+            "comparability": "published-only",
+            "notes": "Vendor table."
+          }
+        ],
+        "xstorycloze": [
+          {
+            "score": 68.3,
+            "metric": "accuracy",
+            "protocol": "ZenteiQ card",
+            "source_card": "dhir-5b-a1.7b.md",
+            "comparability": "published-only",
+            "notes": "Vendor table."
+          }
+        ],
+        "flores": [
+          {
+            "score": 50.0,
+            "metric": "chrf",
+            "protocol": "ZenteiQ card, 24 directions",
+            "source_card": "dhir-5b-a1.7b.md",
+            "comparability": "published-only",
+            "notes": "chrF, not accuracy."
+          }
+        ],
+        "crosssum": [
+          {
+            "score": 18.5,
+            "metric": "chrf",
+            "protocol": "ZenteiQ card, 13 languages",
+            "source_card": "dhir-5b-a1.7b.md",
+            "comparability": "published-only",
+            "notes": "chrF, not accuracy."
+          }
+        ],
+        "indicsentiment": [
+          {
+            "score": 96.1,
+            "metric": "accuracy",
+            "protocol": "ZenteiQ card, 14 languages",
+            "source_card": "dhir-5b-a1.7b.md",
+            "comparability": "published-only",
+            "notes": "Vendor table."
+          }
+        ],
+        "xquad_in": [
+          {
+            "score": 45.3,
+            "metric": "f1",
+            "protocol": "ZenteiQ card, 13 languages",
+            "source_card": "dhir-5b-a1.7b.md",
+            "comparability": "published-only",
+            "notes": "Token F1, not accuracy."
+          }
+        ],
+        "xorqa_in": [
+          {
+            "score": 26.7,
+            "metric": "f1",
+            "protocol": "ZenteiQ card, 13 languages",
+            "source_card": "dhir-5b-a1.7b.md",
+            "comparability": "published-only",
+            "notes": "Token F1, not accuracy."
+          }
+        ]
+      }
+    },
     "minicpm5-2b": {
       "repo": "openbmb/MiniCPM5-2B",
       "params": "2B",

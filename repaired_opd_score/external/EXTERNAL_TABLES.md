@@ -49,6 +49,22 @@ Sarvam-1 is a base completion model; its only published numbers are MMLU 44.44 a
 
 DeepSeek-R1-Distill-1.5B reports AIME 2024 28.9, not AIME 2025. xLAM-2-1B shows BFCL v3 only as an image, so no numeric cell is available.
 
+### Dhīr (ZenteiQ) published comparison
+
+| Benchmark | Ours (clean) | Dhīr 2B | Dhīr 5B MoE | Protocol note |
+|---|---:|---:|---:|---|
+| MILU | 51.84 | — | 41.6 | Ours: 7 languages, 5-shot generation. Dhīr protocol not stated. |
+| Belebele | 75.7 | 53.6 | 60.1 | Ours: 7 languages, 0-shot. Dhīr: 20 languages. |
+| IFEval strict | 79.11 | 70.4 | 70.6 | English strict; harness may differ. |
+| GSM8K | 83.02 | 61.3 | 70.8 | English; shots and CoT not stated. |
+| BFCL v3 | 82.19 (multiple/parallel/irrelevance) | 72.4 (AST) | 76.3 (AST) | Category sets differ; not a matched score. |
+| MATH-500 | 58.4 | — | — | Dhīr does not report MATH-500. |
+| HumanEval + MBPP | — | 45.1 | 56.5 | Not in our clean suite. |
+
+Dhīr's card explicitly states that neither model has a reasoning mode and makes no
+scientific or engineering reasoning claim. Our checkpoint emits `<think>` traces,
+so the comparison is capability-asymmetric as well as protocol-mismatched.
+
 ## Source conflicts
 
 | Model | Benchmark | Values | Sources | Spread | Note |
