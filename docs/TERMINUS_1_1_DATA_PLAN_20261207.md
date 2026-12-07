@@ -6,7 +6,7 @@
 
 ## 1. Required outcomes and total budget
 
-The target is a Spark-based ~1.57B / 32K model that can:
+The target is a Spark-based ~1.57B model that can:
 
 1. solve difficult English and Indic math with correct, bounded closure and preserved pass@k coverage;
 2. localize, reproduce, repair, test, and recover on real repository tasks;
@@ -16,6 +16,8 @@ The target is a Spark-based ~1.57B / 32K model that can:
 Start with **5,800 admitted SFT examples**, not all available rows. Pilot **500 → 1,000 → 2,000 → 4,000** before using the full pool. Start with **1,400 prompt-only RL tasks**, sampled from the student/parent rather than relabeled as verified answers. Counts below are quotas after parser, verifier, execution, context, and contamination checks.
 
 New teacher-generation cost is **$0**. Existing teacher-written trajectories are **offline SFT/imitation**, not student RFT. Student RFT and RL use only fresh student/parent experience.
+
+**Context:** `terminus/spark.py` configures **1,048,576 positions**, so 32K is not an architectural ceiling. However, the selected parent's documented SFT progression stopped at 32K. Treat 32K as the initial low-risk training stage, not a permanent inference cap. Establish 64K/128K/256K behavior through the mixed-length extension plan below before claiming or scheduling it.
 
 ## 2. Exact SFT sources and quotas
 
@@ -80,7 +82,44 @@ Also use [`ai4bharat/sangraha`](https://huggingface.co/datasets/ai4bharat/sangra
 | 100 | Parent-consistent Spark English replay from existing general, knowledge, and tool artifacts | Preserve established answers, tool grammar, translation behavior, and closure. |
 | **500** | **General replay total** | **5,800 total SFT examples when combined with the preceding buckets.** |
 
-## 3. Prompt-only RL and recovery sources
+## 3. Mixed-length extension: 32K → 64K → 128K → 256K
+
+### Why not train at 256K immediately?
+
+Architectural capacity is not learned task ability. Full-attention RoPE already supports long positions, but this parent's documented post-training used 4K/8K/16K/32K. A sudden 256K-heavy curriculum risks losing current instruction following, math closure, Indic fidelity, and short-tool behavior—not because 4K necessarily becomes impossible, but because the data/gradient distribution changes and the model may forget it. Long-context studies report both short-task degradation from inappropriate long-only training and benefits from high-quality short+long mixtures; neither result is a guarantee for this model.
+
+**Short-task retention is a first-class constraint.** Evaluate the exact parent and every extension checkpoint at 1K, 4K, 8K, 16K, 32K, 64K, 128K, and 256K. A gain at 256K cannot buy a regression at 4K/32K or in any Indic language/mode.
+
+### Additional long-context data
+
+| Exact source | Target | Why it is useful |
+|---|---:|---|
+| `nebius/SWE-rebench-openhands-trajectories` | 100 complete-turn trajectories or prefixes at 32–64K, 100 at 64–128K, 50 at 128–256K | Naturally distributed repository investigation, observations, editing, and recovery. Preserve turn boundaries and actual evidence dependencies; do not pad short traces to look long. |
+| `nvidia/Nemotron-SFT-Agentic-v2 interactive_agent` and `nvidia/Nemotron-SFT-Agentic-v4 tool_calling/knowledge_agent` | 100 at 32–64K, 100 at 64–128K, 50 at 128–256K | Multi-turn tool state, document-backed grounding, and long-horizon recovery. Keep observations in context but out of loss. |
+| `ai4bharat/sangraha Verified` and selected `microsoft/Updesh_beta rc/multihop_reasoning/cultural_multihop_reasoning` | 50 long reading/grounding examples per language, spread across 32–128K; a small 256K probe where the native text genuinely supports it | Long native documents, multi-hop evidence, summarization, and native final answers. Do not translate short passages into artificial long documents. |
+| Existing Spark long-document/long-conversation replay | 100 at 32–64K and 100 at 64–128K | Preserve the parent's learned long-range and response-mode behavior. Inventory actual lengths rather than assuming all existing replay is short. |
+| `DeepMath-103K` and `OpenMathInstruct-2` long solutions | 50 at 32–64K only | Math closure and evidence tracking at moderate lengths. Do not inflate these into 256K examples; long reasoning is not the primary use of the extension track. |
+
+These are **750 additional long/mixed examples**, not a replacement for the 5,800 short/mid-length core. Keep the initial extension mixture near **two-thirds ≤32K and one-third >32K**, then adjust from measured outcomes. If the one-week compute budget cannot cover these stages, stop after the successful stage rather than claiming 256K.
+
+### Staged curriculum and acceptance
+
+1. **Baseline:** measure parent at every length before changing data. Include short math, Indic reading, tool calls, repository localization, and truthful completion—not just perplexity or a needle test.
+2. **32K qualification:** complete exact-mask, EOS, and native two-rank smoke checks on the current package.
+3. **64K stage:** 65% ≤32K, 20% 32–64K, 15% >64K candidate starting mixture. Evaluate all lengths and retention cells.
+4. **128K stage:** 60% ≤32K, 25% 32–64K, 15% 64–128K. Compare against the best 64K checkpoint and the parent, not only the previous loss value.
+5. **256K stage:** 55% ≤32K, 25% 32–64K, 15% 64–128K, 5% 128–256K initially. Keep long examples genuinely dependent on distant evidence. Extend only after 128K passes short-task and Indic constraints.
+6. **Consolidation:** finish with short/mid-length math, native instructions, and tool workflows. This is a safeguard, not proof of restoration; if short behavior remains below the parent, roll back to the best checkpoint.
+
+### Long-context evaluation and memory
+
+- **Task metrics:** distant-evidence QA, repository localization and downstream repair, multi-turn tool state, recovery after errors, native final-response fidelity, completion claims, looping, and pass@k.
+- **Short metrics:** the full existing 1K/4K/8K/16K/32K math, repository, agent, English, and Indic suites.
+- **Controls:** full long context versus deterministic evidence eviction/compact state versus retrieval under the same scaffold. A retrieval system with a smaller prompt is a different system and must not be reported as native 256K model capability.
+- **Hardware:** measure actual MI300X KV memory, full-attention activations, prefill time, decode time, snapshot storage, sandbox time, and 32K/64K/128K/256K throughput before scheduling each stage. Two MI300X GPUs for seven days is not proof that 256K full-attention training is feasible.
+- **No architectural inflation:** do not claim 1M effective behavior from the `max_seq_len` field alone, and do not silently change RoPE, global attention, or the parent architecture to force a longer context.
+
+## 4. Prompt-only RL and recovery sources
 
 These datasets provide **tasks**, not automatically verified responses.
 
