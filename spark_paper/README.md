@@ -1,14 +1,17 @@
 # Terminus 1.5B technical report
 
-`terminus_1_5b_technical_report.tex` is the single authoritative manuscript for the Spark-derived Terminus 1.5B model. `PAPER_COMPLETION.md` records the critique of the older material and the exact work remaining for a final release paper.
+`terminus_1_5b_technical_report.tex` is the authoritative manuscript for the Spark-derived Terminus 1.5B model. The report follows a conventional technical-report structure: architecture and vocabulary, mixed-precision training, continual pre-training, unified post-training, evaluation, and limitations.
 
-The report is deliberately evidence-bounded:
+The external paper is model-centered, not an internal audit. It includes:
 
-- CPT task results are named by checkpoint, not promoted to final-model results.
-- The recorded endpoint is 56.72B scored targets, not a completed 60B schedule.
-- Thinking and non-thinking contracts are documented in full; unsupported mode comparisons are not invented.
-- SFT observations, auxiliary sibling observations, and CPT observations are kept separate.
-- Planned 32K, agentic, quantization, and device claims are excluded until measured.
+- a 65,536-piece multilingual vocabulary and tokenizer-efficiency results;
+- a row-wise FP8 mixed-precision framework with online quantization and selective BF16 computation;
+- continual pre-training with multilingual adaptation and replay;
+- unified thinking, non-thinking, and native tool-call contracts;
+- late multilingual and post-training scores, including natural completion;
+- explicit limitations and remaining evaluation requirements.
+
+`PAPER_COMPLETION.md` is an internal companion, not part of the external manuscript. It records remaining release work and should not be used as the public paper.
 
 ## Build
 
@@ -37,7 +40,7 @@ python3 spark_paper/verify_evidence.py \
   --eval-root /Users/varundaiya/ci1-external/spark_cpt/eval
 ```
 
-The verifier recomputes the headline BPB/tokenizer statistics and the intermediate task macros from external artifacts and checks them against the values used in the manuscript. It also checks the exact final CPT counter and the reported SFT metrics. It does not contact a VM, start training, or require a GPU.
+The verifier recomputes the BPB/tokenizer statistics, the late multilingual scores, the post-training high-thinking metrics, natural completion, and code/tool results. It does not contact a VM, start training, or require a GPU.
 
 ## Evidence conventions
 

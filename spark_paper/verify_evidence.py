@@ -1,7 +1,7 @@
 """Recompute publication aggregates from read-only external evidence.
 
-No raw text, checkpoint, token shard, credential, or generated trial result is
-copied into Git. This tool only reads aggregate evaluation records and logs.
+Raw text, checkpoints, token shards, credentials, and trial generations are not
+copied into Git. Only aggregate evaluation records and logs are read.
 """
 from pathlib import Path
 import argparse
@@ -9,17 +9,9 @@ import json
 
 
 LANGS = ['hi', 'bn', 'ta', 'te', 'kn', 'mr', 'gu']
-RUNS = ['window1_cpt', 'window2_cpt', 'window3_cpt', 'restore3b', 'final_a1', 'final_a2', 'final_b1', 'final_b2']
 EXPECTED_BPB = {
     'hi': (0.4950, 0.3817), 'bn': (0.5408, 0.4076), 'ta': (0.4031, 0.3204),
     'te': (0.5760, 0.3929), 'kn': (0.5175, 0.3791), 'mr': (0.4782, 0.3545), 'gu': (0.6277, 0.4681),
-}
-EXPECTED_TASKS = {
-    'milu': {'donor': 35.3, 'cpt': 39.7},
-    'mmlu_indic': {'donor': 34.5, 'cpt': 38.4},
-    'arc_indic': {'donor': 46.1, 'cpt': 59.6},
-    'mmlu_pro_indic': {'donor': 20.6, 'cpt': 22.8},
-    'bhashabench': {'donor': 31.2, 'cpt': 31.6},
 }
 
 
@@ -37,8 +29,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data-root', type=Path, required=True)
     parser.add_argument('--eval-root', type=Path, required=True)
+    parser.add_argument('--post-root', type=Path, default=Path(__file__).resolve().parents[1] / 'repaired_opd_score')
     args = parser.parse_args()
-    data, ev = args.data_root.resolve(), args.eval_root.resolve()
+    data, ev, post = args.data_root.resolve(), args.eval_root.resolve(), args.post_root.resolve()
     stock = read(ev / 'results_v4/bpb_stock.json')['groups']
     final = [json.loads(line) for line in (data / 'final_b2.events.jsonl').read_text().splitlines()]
     last_eval = [row for row in final if row.get('event') == 'eval'][-1]
@@ -61,34 +54,48 @@ def main():
         actual = sum(source[f'en/{domain}']['bits_per_byte'] for domain in ['web', 'code', 'math']) / 3
         close(actual, expected, f'{label} English macro BPB')
 
-    donor_dir = Path(__file__).resolve().parents[1] / 'Alternate direction/results/evals'
-    cpt_dir = ev / 'belebele_diag_20261122'
-    for task, expected in EXPECTED_TASKS.items():
-        donor_file = donor_dir / f'{task}__spark_base.json'
-        cpt_file = cpt_dir / f'{task}__spark_cpt_w2_u5760.json'
-        for path, key, expected_value in [(donor_file, 'donor', expected['donor']), (cpt_file, 'cpt', expected['cpt'])]:
-            obj = read(path)
-            scores = [obj[lang]['acc'] for lang in LANGS]
-            assert all(obj[lang]['n'] >= 500 for lang in LANGS), f'incomplete task artifact: {path}'
-            macro = sum(scores) / 7
-            close(macro, expected_value, f'{task} {key} seven-language macro', tolerance=0.049)
+    scores = read(data.parent / 'eval_opd_v16_u1415_20261205/opd_v16_scores.json')['benchmarks']
+    for model, expected in [('spark', 32.23), ('opd', 66.23)]:
+        cells = scores['gsm8k_indic']['languages']
+        close(100 * sum(cells[lang][model]['accuracy'] for lang in LANGS) / 7, expected,
+              f'{model} GSM8K-Indic non-thinking macro', tolerance=0.005)
+    for task, expected in [('mmlu_indic', 40.19), ('mmlu_pro_indic', 33.50)]:
+        cells = scores['letter']['tasks'][task]['languages']
+        close(sum(cells[lang]['accuracy_percent'] for lang in LANGS) / 7, expected,
+              f'{task} seven-language macro', tolerance=0.005)
 
-    sft_dir = data.parent / 'eval_sft_u1192/indic_bos'
-    sft = read(sft_dir / 'milu.json')
-    close(sft['mean'], 42.96, '4K SFT MILU macro', tolerance=1e-9)
-    sft = read(sft_dir / 'mmlu_indic.json')
-    close(sft['mean'], 40.40, '4K SFT MMLU-Indic macro', tolerance=1e-9)
-    for task, macro in [('arc_indic', 62.6), ('belebele_indic', 72.0)]:
-        sft = read(sft_dir / f'{task}.json')
-        close(sum(sft[lang]['acc'] for lang in LANGS) / 7, macro, f'4K SFT {task} macro', tolerance=0.049)
-    sft = read(data / 'sft_u960/results/g0/sft_v1_s16384_u960.json')['tasks']['gsm8k']['summary']
-    close(100 * sft['accuracy'], 72.33, '16K SFT non-thinking GSM8K', tolerance=0.005)
-    close(sft['n'], 1319, '16K SFT GSM8K denominator', tolerance=0)
-    sft = read(data / 'sft_u1192/results/bfcl_kept.json')['tasks']['bfcl_simple']['summary']
-    close(100 * sft['accuracy'], 87.5, '4K SFT simple BFCL', tolerance=1e-9)
-    sft = read(data / 'spark_post/results/post.json')['tasks']
-    close(100 * sft['gsm8k']['summary']['accuracy'], 68.0, 'sibling non-thinking GSM8K', tolerance=1e-9)
-    close(100 * sft['gsm8k_think']['summary']['accuracy'], 81.0, 'sibling high-thinking GSM8K', tolerance=1e-9)
+    ab = read(post / 'AB_RESULTS.json')
+    expected = {
+        'gsm8k': (83.02, 82.87, 95.60, 1543.7),
+        'math500': (58.40, 56.20, 79.20, 8848.4),
+        'ifeval': (79.11, 76.71, 89.46, 3806.5),
+        'ifbench': (31.00, 28.00, 71.00, 7910.2),
+        'bfcl': (82.19, 82.03, 99.84, None),
+    }
+    for task, (raw, stop, finished, tokens) in expected.items():
+        summary = ab[f'{task}:stop_gated']['repaired_summary']
+        raw_key = 'raw_correct' if task in ('math500', 'bfcl', 'gsm8k') else 'raw_strict'
+        raw_row = read(post / 'AB_RESULTS.json')[f'{task}:raw']['repaired_summary']
+        if task in ('math500', 'gsm8k'):
+            summary_key = 'raw_correct'
+            close(100 * raw_row[summary_key], raw, f'{task} raw accuracy', tolerance=0.006)
+        else:
+            close(100 * raw_row[raw_key], raw, f'{task} raw accuracy', tolerance=0.006)
+        stop_key = 'stop_gated_correct' if task in ('math500', 'bfcl', 'gsm8k') else 'stop_gated_strict'
+        close(100 * summary[stop_key], stop, f'{task} stop-gated accuracy', tolerance=0.006)
+        completion_key = 'finished_rate' if task != 'bfcl' else 'finished'
+        close(100 * summary[completion_key], finished, f'{task} natural completion', tolerance=0.006)
+        if tokens is not None:
+            close(summary['avg_generated_tokens'], tokens, f'{task} mean generated tokens', tolerance=0.06)
+
+    code = scores['humaneval_mbpp_nothink']['tasks']
+    close(100 * code['humaneval']['opd']['accuracy'], 57.93, 'non-thinking HumanEval', tolerance=0.006)
+    close(100 * code['mbpp']['opd']['accuracy'], 55.64, 'non-thinking MBPP', tolerance=0.006)
+    code = scores['humaneval_mbpp_think_closed']['tasks']
+    close(100 * code['humaneval']['opd']['accuracy'], 60.37, 'high-thinking HumanEval', tolerance=0.006)
+    close(100 * code['mbpp']['opd']['accuracy'], 64.98, 'high-thinking MBPP', tolerance=0.006)
+    close(100 * scores['bfcl_simple']['models']['opd']['accuracy'], 78.5, 'OPD BFCL-Simple', tolerance=0.006)
+    close(100 * scores['bfcl_simple']['models']['spark']['accuracy'], 73.0, 'donor BFCL-Simple', tolerance=0.006)
     print('\nAll publication aggregates reconcile with the supplied evidence.')
 
 
