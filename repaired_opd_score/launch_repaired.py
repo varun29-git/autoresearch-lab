@@ -255,6 +255,7 @@ def render_runner(s3, s3src, spec, code_key, plugin_key, token_key):
         f"export EVAL_MODEL_NAME={model['eval_name']}",
         f"export EVAL_MODEL_S3=s3://{SRC_BUCKET}/{model['prefix']}",
         f"export EVAL_MODEL_SHA256={model['sha']}",
+        f"export EVAL_CODE_HASH={Path(code_key).name.split('-')[2] if Path(code_key).name.startswith('code-') else 'unknown'}",
         f"export CHECKPOINT_S3=s3://{SRC_BUCKET}/{model['prefix']}",
         f"export CHECKPOINT_ETAG={model['sha']}",
         "export EXPECTED_UPDATE=1415",
@@ -371,6 +372,9 @@ def launch(spec, s3, s3src, ec2, code_key, plugin_key, token_key):
 
 
 def prepare(s3, s3src):
+    code_blobs = {context: code_tar(context) for context in (CONTEXT_SHORT, CONTEXT_MATH)}
+    code_hashes = {context: hashlib.sha256(blob).hexdigest()
+                   for context, blob in code_blobs.items()}
     for model in MODELS.values():
         obj = s3src.head_object(Bucket=SRC_BUCKET, Key=model["prefix"] + "model.safetensors")
         if obj["ContentLength"] != model["size"]:
@@ -382,8 +386,8 @@ def prepare(s3, s3src):
     s3.put_object(Bucket=BUCKET, Key=plugin_key, Body=plugin)
     code_keys = {}
     for context in (CONTEXT_SHORT, CONTEXT_MATH):
-        key = f"{OUT_PREFIX}/code-{context}.tar.gz"
-        s3.put_object(Bucket=BUCKET, Key=key, Body=code_tar(context))
+        key = f"{OUT_PREFIX}/code-{code_hashes[context][:16]}-{context}.tar.gz"
+        s3.put_object(Bucket=BUCKET, Key=key, Body=code_blobs[context])
         code_keys[context] = key
     s3.put_object(Bucket=BUCKET, Key=f"{OUT_PREFIX}/math-decision.txt", Body=b"eval\n")
     return code_keys, plugin_key
