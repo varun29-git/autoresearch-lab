@@ -210,7 +210,7 @@ Use the existing deterministic customer worlds, terminal/Python tasks, and tool 
 
 ### 6.2 State, memory, and context length
 
-The Spark backbone's configuration supports 1,048,576 positions. The current 32K recipe is a conservative initial training and qualification contract, not an architectural ceiling or evidence that the parent has learned reliable 256K task behavior. Context extension must be a separate reviewed curriculum: 32K → 64K → 128K → 256K, with short/mid-length replay, actual long-evidence tasks, and acceptance at every length. Do not train predominantly at 256K and assume 4K/32K behavior will survive unchanged. See `TERMINUS_1_1_DATA_PLAN_20261207.md` §3.
+The Spark backbone's configuration supports 1,048,576 positions. The current 32K recipe is a conservative initial training and qualification contract, not an architectural ceiling or evidence that the parent has learned reliable 256K task behavior. Context extension must be a separate reviewed curriculum: 32K → 64K → 128K → 256K, with short/mid-length replay, actual long-evidence tasks, and acceptance at every length. Do not train predominantly at 256K and assume 4K/32K behavior will survive unchanged. See `TERMINUS_1_1_DATA_PLAN_20261207.md` §3 and `TERMINUS_1_1_CAMPAIGN_BUDGET_20261207.md` for the hour/token caps.
 
 State is not raw text similarity. It contains:
 

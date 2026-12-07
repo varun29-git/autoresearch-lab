@@ -35,7 +35,7 @@ Selection requires math, repository, agentic, Indic, and general evidence. Inval
 
 ## Context and long-context extension
 
-The Spark backbone is configured for **1,048,576 positions** in `terminus/spark.py`; 32K is the current conservative training/pack contract, not an architectural inference ceiling. The selected parent's documented SFT progression stopped at 32K, so useful 256K behavior is unproven. The dataset plan now includes an optional staged **32K → 64K → 128K → 256K** track with short-task replay and per-length/per-language acceptance gates. It does not authorize 256K-only training or claim 1M effective task behavior. See `../docs/TERMINUS_1_1_DATA_PLAN_20261207.md` §3.
+The Spark backbone is configured for **1,048,576 positions** in `terminus/spark.py`; 32K is the current conservative training/pack contract, not an architectural inference ceiling. The selected parent's documented SFT progression stopped at 32K, so useful 256K behavior is unproven. The dataset plan now includes an optional staged **32K → 64K → 128K → 256K** track with short-task replay and per-length/per-language acceptance gates. It does not authorize 256K-only training or claim 1M effective task behavior. See `../docs/TERMINUS_1_1_DATA_PLAN_20261207.md` §3 and the explicit hour/token allocations in `../docs/TERMINUS_1_1_CAMPAIGN_BUDGET_20261207.md`.
 
 ## Open data
 

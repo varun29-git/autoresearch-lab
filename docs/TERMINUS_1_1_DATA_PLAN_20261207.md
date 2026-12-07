@@ -96,19 +96,21 @@ Architectural capacity is not learned task ability. Full-attention RoPE already 
 |---|---:|---|
 | `nebius/SWE-rebench-openhands-trajectories` | 100 complete-turn trajectories or prefixes at 32–64K, 100 at 64–128K, 50 at 128–256K | Naturally distributed repository investigation, observations, editing, and recovery. Preserve turn boundaries and actual evidence dependencies; do not pad short traces to look long. |
 | `nvidia/Nemotron-SFT-Agentic-v2 interactive_agent` and `nvidia/Nemotron-SFT-Agentic-v4 tool_calling/knowledge_agent` | 100 at 32–64K, 100 at 64–128K, 50 at 128–256K | Multi-turn tool state, document-backed grounding, and long-horizon recovery. Keep observations in context but out of loss. |
-| `ai4bharat/sangraha Verified` and selected `microsoft/Updesh_beta rc/multihop_reasoning/cultural_multihop_reasoning` | 50 long reading/grounding examples per language, spread across 32–128K; a small 256K probe where the native text genuinely supports it | Long native documents, multi-hop evidence, summarization, and native final answers. Do not translate short passages into artificial long documents. |
+| `ai4bharat/sangraha Verified` and selected `microsoft/Updesh_beta rc/multihop_reasoning/cultural_multihop_reasoning` | **350 total: 50 per language**, allocated across 32–128K; a small 256K probe only where the native text genuinely supports it | Long native documents, multi-hop evidence, summarization, and native final answers. Do not translate short passages into artificial long documents. |
 | Existing Spark long-document/long-conversation replay | 100 at 32–64K and 100 at 64–128K | Preserve the parent's learned long-range and response-mode behavior. Inventory actual lengths rather than assuming all existing replay is short. |
 | `DeepMath-103K` and `OpenMathInstruct-2` long solutions | 50 at 32–64K only | Math closure and evidence tracking at moderate lengths. Do not inflate these into 256K examples; long reasoning is not the primary use of the extension track. |
 
-These are **750 additional long/mixed examples**, not a replacement for the 5,800 short/mid-length core. Keep the initial extension mixture near **two-thirds ≤32K and one-third >32K**, then adjust from measured outcomes. If the one-week compute budget cannot cover these stages, stop after the successful stage rather than claiming 256K.
+This is a **1,100-example long/mixed candidate pool**, with at most **750 selected for training**, not a replacement for the 5,800 short/mid-length core. Keep the initial extension mixture near **two-thirds ≤32K and one-third >32K**, then adjust from measured outcomes. If the one-week compute budget cannot cover these stages, stop after the successful stage rather than claiming 256K.
 
 ### Staged curriculum and acceptance
 
+The authoritative time/token allocation is in `TERMINUS_1_1_CAMPAIGN_BUDGET_20261207.md`.
+
 1. **Baseline:** measure parent at every length before changing data. Include short math, Indic reading, tool calls, repository localization, and truthful completion—not just perplexity or a needle test.
 2. **32K qualification:** complete exact-mask, EOS, and native two-rank smoke checks on the current package.
-3. **64K stage:** 65% ≤32K, 20% 32–64K, 15% >64K candidate starting mixture. Evaluate all lengths and retention cells.
-4. **128K stage:** 60% ≤32K, 25% 32–64K, 15% 64–128K. Compare against the best 64K checkpoint and the parent, not only the previous loss value.
-5. **256K stage:** 55% ≤32K, 25% 32–64K, 15% 64–128K, 5% 128–256K initially. Keep long examples genuinely dependent on distant evidence. Extend only after 128K passes short-task and Indic constraints.
+3. **64K stage:** allocate 16.0M supervised tokens over up to 16 hours: 4M ≤32K replay, 4M 32–64K, and 8M 64K-context tasks/prefixes. Evaluate all lengths and retention cells.
+4. **128K stage:** allocate 20.0M tokens over up to 14 hours: 4M ≤32K replay, 4M 32–64K, and 12M 64–128K. Compare against the best 64K checkpoint and the parent.
+5. **256K stage:** allocate 16.0M tokens over up to 10 hours: 4M ≤32K replay, 3M 32–64K, 5M 64–128K, and 4M genuinely 128–256K tasks. Extend only after 128K passes short-task and Indic constraints.
 6. **Consolidation:** finish with short/mid-length math, native instructions, and tool workflows. This is a safeguard, not proof of restoration; if short behavior remains below the parent, roll back to the best checkpoint.
 
 ### Long-context evaluation and memory
