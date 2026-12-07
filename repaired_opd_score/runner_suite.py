@@ -97,6 +97,12 @@ def run_ifbench_diag():
     return run(_out())
 
 
+def run_bfcl_extra():
+    from bfcl_extra import run
+
+    return run(_out())
+
+
 SUITES = {
     "mmlu": run_mmlu,
     "gsm": run_chat,
@@ -104,6 +110,7 @@ SUITES = {
     "math": run_math,
     "math_sample": run_math_sample,
     "ifbench_diag": run_ifbench_diag,
+    "bfcl_extra": run_bfcl_extra,
 }
 
 
@@ -111,7 +118,7 @@ def main():
     suite = os.environ["SUITE"]
     if suite not in SUITES:
         raise SystemExit(f"unknown suite: {suite}")
-    engine = _engine() if suite in ("mmlu", "gsm", "chat") else None
+    engine = _engine() if suite in ("mmlu", "gsm", "chat", "bfcl_extra") else None
     tasks = os.environ.get("EVAL_MMLU_TASKS") or os.environ.get("EVAL_GSM_TASKS")
     print(json.dumps({"suite": suite, "tag": os.environ.get("EVAL_TAG"),
                       "engine": engine, "thinking": "high", "tasks": tasks}), flush=True)

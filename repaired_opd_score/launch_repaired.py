@@ -98,6 +98,8 @@ def specifications():
              env={"NEED_IFBENCH": "1", "IFBENCH_N": "100", "IFBENCH_CAP": "4096"}),
         dict(tag="ifbench-16k", suite="ifbench_diag", cap=CONTEXT_SHORT,
              env={"NEED_IFBENCH": "1", "IFBENCH_N": "300", "IFBENCH_CAP": "16384"}),
+        dict(tag="bfcl-extra", suite="bfcl_extra", cap=CONTEXT_SHORT),
+        dict(tag="bfcl-extra-baseline", suite="bfcl_extra", model="baseline", cap=CONTEXT_SHORT),
         dict(tag="code-a", suite="chat", tasks="humaneval,mbpp", cap=CONTEXT_SHORT),
         dict(tag="reasoning-a", suite="chat",
              tasks="gpqa_diamond,aime2024,aime2025,ifeval,bfcl_simple_think",
@@ -142,6 +144,7 @@ CODE_FILES = (
     ("repaired_opd_score/runner_suite.py", "runner_suite.py"),
     ("repaired_opd_score/sampled_math.py", "sampled_math.py"),
     ("repaired_opd_score/ifbench_diag.py", "ifbench_diag.py"),
+    ("repaired_opd_score/bfcl_extra.py", "bfcl_extra.py"),
     ("spark_cpt/chat_eval.py", "spark_cpt/chat_eval.py"),
     ("spark_cpt/indic_letter_eval.py", "spark_cpt/indic_letter_eval.py"),
     ("spark_cpt/i5_recheck.py", "spark_cpt/i5_recheck.py"),
@@ -289,7 +292,7 @@ def render_runner(s3, s3src, spec, code_key, plugin_key, token_key):
         "__CONFIG_CHECKS__": "",
         "__EVAL_ENV__": "\n".join(environment),
     }
-    if spec["suite"] in ("math", "math_sample"):
+    if spec["suite"] in ("math", "math_sample", "bfcl_extra"):
         decision = src_url(s3, "get_object", f"{OUT_PREFIX}/math-decision.txt")
         environment.extend([
             f"export DECISION_GET_URL={shlex.quote(decision)}",
