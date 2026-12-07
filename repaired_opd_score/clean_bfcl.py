@@ -7,7 +7,10 @@ import re
 from pathlib import Path
 from typing import Any
 
-from official_bfcl import score as official_score
+try:
+    from .official_bfcl import score as official_score
+except ImportError:
+    from official_bfcl import score as official_score
 
 WORK = Path("/root/w")
 REPO = "gorilla-llm/Berkeley-Function-Calling-Leaderboard"
