@@ -1,53 +1,18 @@
 {
-  "status": "in_progress",
-  "protocol": "clean-v1",
-  "note": "This file is a placeholder until both arms of a task have final.json. Aggregate legacy scores are deliberately excluded.",
-  "tasks": {
-    "gsm8k": {
-      "release_status": "complete",
-      "baseline_status": "pending",
-      "release_summary": {
-        "raw_correct": 0.8302,
-        "stop_gated_correct": 0.8287,
-        "finished_rate": 0.956,
-        "eos_rate": 0.956,
-        "closed_rate": 0.9583,
-        "capped_rate": 0.044
-      }
-    },
-    "ifeval": {
-      "release_status": "complete",
-      "baseline_status": "pending",
-      "release_summary": {
-        "raw_strict": 0.7911,
-        "stop_gated_strict": 0.7671,
-        "raw_loose": 0.8152,
-        "stop_gated_loose": 0.7893,
-        "finished_rate": 0.8946,
-        "eos_rate": 0.8946,
-        "closed_rate": 0.8983,
-        "capped_rate": 0.1054
-      }
-    },
-    "math500": {
-      "release_status": "running",
-      "baseline_status": "running"
-    },
-    "ifbench": {
-      "release_status": "running",
-      "baseline_status": "running"
-    },
-    "sampled-math": {
-      "release_status": "running",
-      "baseline_status": "queued"
-    },
-    "bfcl": {
-      "release_status": "queued",
-      "baseline_status": "queued"
-    },
-    "indic": {
-      "status": "queued",
-      "languages": ["hi", "bn", "ta", "te", "mr", "gu", "kn"]
-    }
+  "gsm8k:raw": {
+    "status": "missing",
+    "error": "repaired_opd_score/fetched_clean/ab-gsm8k-baseline/results/ab-gsm8k-baseline/final.json"
+  },
+  "gsm8k:stop_gated": {
+    "status": "missing",
+    "error": "repaired_opd_score/fetched_clean/ab-gsm8k-baseline/results/ab-gsm8k-baseline/final.json"
+  },
+  "ifeval:raw": {
+    "status": "missing",
+    "error": "repaired_opd_score/fetched_clean/ab-ifeval-baseline/results/ab-ifeval-baseline/final.json"
+  },
+  "ifeval:stop_gated": {
+    "status": "missing",
+    "error": "repaired_opd_score/fetched_clean/ab-ifeval-baseline/results/ab-ifeval-baseline/final.json"
   }
 }
