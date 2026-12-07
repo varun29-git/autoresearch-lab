@@ -1,0 +1,127 @@
+"""Collect and summarize the repaired-OPD scoring artifacts.
+
+Run from the repository root:
+
+    python repaired_opd_score/summarize.py fetch
+    python repaired_opd_score/summarize.py report
+
+Read-only against S3: it only downloads the keys this campaign uploaded.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import tarfile
+
+import boto3
+
+BUCKET = "sias-indic-pipeline"
+PREFIX = "scratch/repaired-opd-antidoom-20261207"
+TAGS = ("mmlu-a", "mmlu-b", "gsm-en", "gsm-indic-a", "gsm-indic-b", "math500-32k")
+HERE = Path(__file__).resolve().parent
+FETCH = HERE / "fetched"
+MODEL_NAME = "repaired_opd_antidoom_20261206"
+
+
+def s3():
+    return boto3.Session(profile_name="codex-deploy", region_name="us-east-1").client("s3")
+
+
+def fetch() -> None:
+    client = s3()
+    FETCH.mkdir(exist_ok=True)
+    for tag in TAGS:
+        target = FETCH / tag
+        target.mkdir(exist_ok=True)
+        for name in ("results.tar.gz", "done.json", "runner.log"):
+            key = f"{PREFIX}/{tag}/out/{name}"
+            try:
+                body = client.get_object(Bucket=BUCKET, Key=key)["Body"].read()
+            except client.exceptions.NoSuchKey:
+                print(f"{tag}: no {name} yet")
+                continue
+            (target / name).write_bytes(body)
+            print(f"{tag}: {name} {len(body)} bytes")
+        archive = target / "results.tar.gz"
+        if archive.exists() and archive.stat().st_size:
+            try:
+                with tarfile.open(archive) as tar:
+                    tar.extractall(target)
+            except tarfile.TarError as error:
+                print(f"{tag}: results.tar.gz not extractable yet ({error})")
+
+
+def load(path: Path):
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def mmlu_report() -> dict:
+    rows = {}
+    for tag in ("mmlu-a", "mmlu-b"):
+        out = FETCH / tag / "results" / tag
+        for task in ("mmlu_indic_think", "mmlu_pro_indic_think"):
+            data = load(out / f"{task}.json") or {}
+            for lang, value in data.items():
+                if lang == "mean" or not isinstance(value, dict):
+                    continue
+                rows.setdefault(task, {})[lang] = value
+    return rows
+
+
+def gsm_report() -> dict:
+    rows = {}
+    for tag in ("gsm-en", "gsm-indic-a", "gsm-indic-b"):
+        out = FETCH / tag / "results" / tag
+        data = load(out / f"{MODEL_NAME}.json")
+        if not data:
+            print(f"{tag}: no {MODEL_NAME}.json yet")
+            continue
+        for task, value in data.get("tasks", {}).items():
+            rows.setdefault(task, {})[tag] = {
+                "summary": value.get("summary"),
+                "seconds": value.get("seconds"),
+                "items": value.get("items", []),
+            }
+    return rows
+
+
+def math_report() -> dict | None:
+    out = FETCH / "math500-32k" / "results" / "a10g"
+    return load(out / "final.json")
+
+
+def capped(items: list[dict], cap: int) -> int:
+    return sum(1 for item in items if item.get("generated_tokens", 0) >= cap - 512)
+
+
+def report() -> None:
+    summary = {"mmlu": mmlu_report(), "gsm": gsm_report()}
+    math = math_report()
+    if math:
+        items = math.get("items", [])
+        summary["math500"] = {
+            **math.get("summary", {}),
+            "context": math.get("context"),
+            "engine_args": math.get("engine_args"),
+            "benchmark_tokens_per_second": math.get("benchmark", {}).get(
+                "generated_tokens_per_second"),
+            "capped_items": capped(items, int(math.get("context") or 32768)),
+            "unfinished_items": sum(1 for item in items if not item.get("finished")),
+        }
+    (HERE / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=("fetch", "report"))
+    command = parser.parse_args().command
+    if command == "fetch":
+        fetch()
+    else:
+        report()
+
+
+if __name__ == "__main__":
+    main()

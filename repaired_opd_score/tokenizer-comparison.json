@@ -1,0 +1,77 @@
+{
+  "base_vocab_size": 65536,
+  "release_vocab_size": 65536,
+  "base_added_tokens": 0,
+  "release_added_tokens": 0,
+  "sample_diffs": [],
+  "random_diffs": 0,
+  "special_ids": {
+    "<｜start▁of▁sentence｜>": {
+      "base": 0,
+      "release": 0
+    },
+    "<｜end▁of▁sentence｜>": {
+      "base": 1,
+      "release": 1
+    },
+    "<｜▁pad▁｜>": {
+      "base": 2,
+      "release": 2
+    },
+    "<unk>": {
+      "base": 5,
+      "release": 5
+    },
+    "<|im_start|>": {
+      "base": null,
+      "release": null
+    },
+    "<think>": {
+      "base": 3,
+      "release": 3
+    },
+    "": {
+      "base": null,
+      "release": null
+    },
+    "</think>": {
+      "base": 4,
+      "release": 4
+    }
+  },
+  "base_chat_template_sha_matches": true,
+  "config_diff": {
+    "rope_parameters": {
+      "base": {
+        "full_attention": {
+          "partial_rotary_factor": 0.25,
+          "rope_theta": 5000000
+        },
+        "sliding_attention": {
+          "partial_rotary_factor": 1.0,
+          "rope_theta": 10000
+        }
+      },
+      "release": {
+        "full_attention": {
+          "partial_rotary_factor": 0.25,
+          "rope_theta": 5000000,
+          "rope_type": "default"
+        },
+        "sliding_attention": {
+          "partial_rotary_factor": 1.0,
+          "rope_theta": 10000,
+          "rope_type": "default"
+        }
+      }
+    },
+    "tie_word_embeddings": {
+      "base": true,
+      "release": false
+    },
+    "transformers_version": {
+      "base": "4.57.1",
+      "release": "5.19.0"
+    }
+  }
+}

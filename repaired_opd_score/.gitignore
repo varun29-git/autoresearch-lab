@@ -1,0 +1,5 @@
+artifacts/
+fetched/
+__pycache__/
+deployments.json
+summary.json
