@@ -32,9 +32,9 @@
   linkcolor=ciBlue,
   citecolor=ciBlue,
   urlcolor=ciBlue,
-  pdftitle={Terminus 1.5B Technical Report},
+  pdftitle={Terminus 1.5B: What Trantor forgot},
   pdfauthor={Compact Intelligence},
-  pdfsubject={Multilingual language modeling with controllable reasoning},
+  pdfsubject={Gullu, Multi, and Mu: multilingual language modeling with controllable reasoning},
   pdfkeywords={Terminus, Indic languages, vocabulary transplantation, continual pre-training, FP8, thinking, non-thinking}
 }
 \captionsetup{font=small,labelfont={bf,color=ciNavy},labelsep=period,skip=6pt}
@@ -71,9 +71,9 @@
 {\color{ciNavy}\rule{\textwidth}{1.3pt}}
 \vspace{6mm}
 
-{\fontsize{25}{30}\selectfont\bfseries\color{ciNavy}Terminus 1.5B Technical Report\par}
+{\fontsize{25}{30}\selectfont\bfseries\color{ciNavy}Terminus 1.5B: What Trantor forgot\par}
 \vspace{3mm}
-{\fontsize{14}{18}\selectfont\color{ciSlate}A Multilingual Language Model with Controllable Reasoning\par}
+{\fontsize{14}{18}\selectfont\color{ciSlate}Gullu, Multi, and Mu: a Multilingual Model with Controllable Reasoning\par}
 \vspace{4mm}
 {\normalsize\textbf{Compact Intelligence}\par}
 \vspace{3mm}
@@ -81,7 +81,7 @@
 
 \begin{abstract}
 \noindent
-We present \model{}, a multilingual language model with unified thinking and non-thinking modes. The model contains 1.57B parameters and supports English, Hindi, Bengali, Tamil, Telugu, Kannada, Marathi, and Gujarati. Its development combines a compact multilingual vocabulary with continual pre-training and supervised fine-tuning, using a common backbone for direct responses, multi-step reasoning, and tool calls. A row-wise FP8 mixed-precision framework executes eligible projection operations while retaining sensitive computations and optimizer state at higher precision. The model's 65,536-piece vocabulary reduces native-script token counts by 24.7--41.9\% relative to the donor representation. At the end of continual pre-training, mean native-script bits per byte is 0.3863, compared with 0.5198 for the donor. The post-trained model improves multilingual mathematical reasoning substantially: non-thinking accuracy averages 66.23\% across the seven target languages on GSM8K-Indic, compared with 32.23\% for the donor's post-trained checkpoint. In high-thinking evaluation, it scores 83.02\% on GSM8K and 58.40\% on MATH-500, with 95.60\% and 79.20\% natural completion, respectively. The same framework supports direct tool calls, structured instruction following, and evaluation of both reasoning depth and response efficiency.
+In this work, we present \model{}: \textbf{What Trantor forgot}, a multilingual language model with unified thinking and non-thinking modes. Terminus comprises 1.57B parameters and supports English, Hindi, Bengali, Tamil, Telugu, Kannada, Marathi, and Gujarati. Its development combines a compact multilingual vocabulary with continual pre-training and supervised fine-tuning, using a common backbone for direct responses, multi-step reasoning, and tool calls. A row-wise FP8 mixed-precision framework executes eligible projection operations while retaining sensitive computations and optimizer state at higher precision. The model's 65,536-piece vocabulary reduces native-script token counts by 24.7--41.9\% relative to the donor representation. At the end of continual pre-training, mean native-script bits per byte is 0.3863, compared with 0.5198 for the donor. The post-trained model improves multilingual mathematical reasoning substantially: non-thinking accuracy averages 66.23\% across the seven target languages on GSM8K-Indic, compared with 32.23\% for the donor's post-trained checkpoint. In high-thinking evaluation, it scores 83.02\% on GSM8K and 58.40\% on MATH-500, with 95.60\% and 79.20\% natural completion, respectively. The same framework supports direct tool calls, structured instruction following, and evaluation of both reasoning depth and response efficiency.
 \end{abstract}
 
 \noindent\textbf{Keywords:} multilingual language models; Indic languages; continual pre-training; vocabulary transplantation; FP8 training; thinking and non-thinking modes
@@ -92,7 +92,7 @@ We present \model{}, a multilingual language model with unified thinking and non
 
 Compact multilingual models face two distinct constraints. The first is representational: a tokenizer developed primarily for other scripts can spend several tokens on a word that should be represented as a single unit. This reduces the amount of text available within a fixed context and increases the cost of training and inference. The second is behavioral: users need both concise responses and reliable multi-step reasoning, often in different languages and with external tools. Addressing only the model architecture leaves both constraints unresolved.
 
-\model{} is developed from \donor{} through vocabulary transplantation, continual pre-training, and post-training. The backbone is retained. A compact multilingual vocabulary improves the representation of native scripts, while continual pre-training combines Indic adaptation with English, code, mathematics, and reasoning replay. Post-training unifies thinking and non-thinking modes in one model rather than maintaining separate direct-answer and reasoning checkpoints.
+\model{}: \textbf{What Trantor forgot} is developed from \donor{} through vocabulary transplantation, continual pre-training, and post-training. The backbone is retained. A compact multilingual vocabulary improves the representation of native scripts, while continual pre-training combines Indic adaptation with English, code, mathematics, and reasoning replay. Post-training unifies thinking and non-thinking modes in one model rather than maintaining separate direct-answer and reasoning checkpoints.
 
 The development has four main components. First, a 65,536-piece byte-level vocabulary combines retained donor pieces with a curated Indic inventory, reducing the tied embedding table by half. Second, continual pre-training uses balanced multilingual targets and staged data consolidation over 56.72B scored targets. Third, a mixed-precision execution framework applies FP8 to eligible projection GEMMs while using BF16 for sensitive forward operations and weight gradients. Fourth, supervised fine-tuning teaches direct and reasoning responses, low/high reasoning-effort controls, and native tool calls.
 

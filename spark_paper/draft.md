@@ -1,6 +1,6 @@
-# Terminus 1.5B Technical Report
+# Terminus 1.5B: What Trantor forgot
 
-**A Multilingual Language Model with Controllable Reasoning**
+**Gullu, Multi, and Mu: a multilingual model with controllable reasoning**
 
 **Compact Intelligence — December 2026**
 

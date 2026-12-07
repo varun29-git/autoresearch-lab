@@ -1,6 +1,6 @@
 # Terminus 1.5B technical report
 
-`terminus_1_5b_technical_report.tex` is the authoritative manuscript for the Spark-derived Terminus 1.5B model. The report follows a conventional technical-report structure: architecture and vocabulary, mixed-precision training, continual pre-training, unified post-training, evaluation, and limitations.
+`terminus_1_5b_technical_report.tex` is the authoritative manuscript for **Terminus 1.5B: What Trantor forgot**, the Spark-derived multilingual model. The report follows a conventional technical-report structure: architecture and vocabulary, mixed-precision training, continual pre-training, unified post-training, evaluation, and limitations.
 
 The external paper is model-centered, not an internal audit. It includes:
 

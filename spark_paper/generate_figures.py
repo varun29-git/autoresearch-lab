@@ -52,7 +52,7 @@ def main():
 \node[note] at (8.0,-1.15) {50\% Indic / 50\% replay};
 \node[note] at (11.2,-1.15) {Native-prose-rich mixture};
 \end{tikzpicture}
-\caption{Terminus 1.5B development pipeline. A compact multilingual vocabulary is aligned and adapted through continual pre-training. The assistant recipe uses shared weights for thinking and non-thinking modes. The archived CPT trajectory ends before the nominal annealing endpoint; the diagram is not a statement of completed 32K or agent evaluation.}
+\caption{Terminus 1.5B development pipeline. A compact multilingual vocabulary is aligned and adapted through continual pre-training, followed by supervised fine-tuning for thinking and non-thinking modes.}
 \label{fig:pipeline}
 \end{figure}'''
     write('pipeline.tex', pipeline)
