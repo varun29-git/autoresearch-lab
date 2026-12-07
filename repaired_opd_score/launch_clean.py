@@ -9,9 +9,11 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import sys
 import time
 
-from repaired_opd_score import launch_repaired as L
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from repaired_opd_score import launch_repaired as L  # noqa: E402
 
 CLEAN_PREFIX = "scratch/repaired-opd-ab-20261207"
 DEPLOYMENT = Path(__file__).resolve().parent / "clean_deployments.json"
