@@ -1,0 +1,65 @@
+"""Download clean A/B artifacts without mixing them with legacy results."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import shutil
+import tarfile
+
+import boto3
+
+BUCKET = "sias-indic-pipeline"
+PREFIX = "scratch/repaired-opd-ab-20261207"
+HERE = Path(__file__).resolve().parent
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", type=Path, default=HERE / "fetched_clean")
+    args = parser.parse_args()
+    client = boto3.Session(profile_name="codex-deploy", region_name="us-east-1").client("s3")
+    keys = []
+    token = None
+    while True:
+        params = {"Bucket": BUCKET, "Prefix": PREFIX + "/"}
+        if token:
+            params["ContinuationToken"] = token
+        response = client.list_objects_v2(**params)
+        keys.extend(item["Key"] for item in response.get("Contents", []))
+        if not response.get("IsTruncated"):
+            break
+        token = response["NextContinuationToken"]
+    for key in keys:
+        relative = key[len(PREFIX) + 1:]
+        parts = relative.split("/")
+        if len(parts) == 1 and parts[0] in {"code-16384.tar.gz", "code-32768.tar.gz"}:
+            continue
+        if len(parts) == 2:
+            tag, name = parts
+        elif len(parts) == 3 and parts[1] == "out":
+            tag, name = parts[0], parts[2]
+        else:
+            continue
+        if name not in {"results.tar.gz", "done.json", "final.json", "runner.log", "runner.sh"}:
+            continue
+        target = args.out / tag / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(client.get_object(Bucket=BUCKET, Key=key)["Body"].read())
+        if name == "results.tar.gz" and target.stat().st_size:
+            extracted = target.parent / "results"
+            if extracted.exists():
+                shutil.rmtree(extracted)
+            try:
+                with tarfile.open(target) as archive:
+                    for member in archive.getmembers():
+                        resolved = (target.parent / member.name).resolve()
+                        if target.parent.resolve() not in resolved.parents:
+                            raise tarfile.TarError(f"unsafe path: {member.name}")
+                    archive.extractall(target.parent)
+            except tarfile.TarError as error:
+                print(f"{tag}: not extractable ({error})")
+    print(f"downloaded clean artifacts into {args.out}")
+
+
+if __name__ == "__main__":
+    main()
