@@ -6,3 +6,9 @@ summary.json
 phase2-schedule.log
 persist.log
 persist-manifest.json
+clean_deployments.json
+fetched_clean/
+clean-manifest.json
+clean-schedule.log
+clean-persist.log
+AB_RESULTS.json
