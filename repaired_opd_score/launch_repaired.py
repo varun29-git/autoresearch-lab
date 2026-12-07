@@ -94,6 +94,8 @@ def specifications():
              indic_langs="mr,gu,kn,ml", cap=CONTEXT_SHORT),
         dict(tag="math500-32k", suite="math", cap=CONTEXT_MATH),
         # ---- phase 2: math, agentic, Indic, retention, repair A/B -----------
+        dict(tag="ifbench-diag", suite="ifbench_diag", cap=CONTEXT_SHORT,
+             env={"NEED_IFBENCH": "1", "IFBENCH_N": "100"}),
         dict(tag="code-a", suite="chat", tasks="humaneval,mbpp", cap=CONTEXT_SHORT),
         dict(tag="reasoning-a", suite="chat",
              tasks="gpqa_diamond,aime2024,aime2025,ifeval,bfcl_simple_think",
@@ -137,6 +139,7 @@ CODE_FILES = (
     ("math500_turbo/remote_eval.py", "remote_eval.py"),
     ("repaired_opd_score/runner_suite.py", "runner_suite.py"),
     ("repaired_opd_score/sampled_math.py", "sampled_math.py"),
+    ("repaired_opd_score/ifbench_diag.py", "ifbench_diag.py"),
     ("spark_cpt/chat_eval.py", "spark_cpt/chat_eval.py"),
     ("spark_cpt/indic_letter_eval.py", "spark_cpt/indic_letter_eval.py"),
     ("spark_cpt/i5_recheck.py", "spark_cpt/i5_recheck.py"),

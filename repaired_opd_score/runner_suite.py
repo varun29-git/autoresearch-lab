@@ -91,12 +91,19 @@ def run_math_sample():
     return run(_out())
 
 
+def run_ifbench_diag():
+    from ifbench_diag import run
+
+    return run(_out())
+
+
 SUITES = {
     "mmlu": run_mmlu,
     "gsm": run_chat,
     "chat": run_chat,
     "math": run_math,
     "math_sample": run_math_sample,
+    "ifbench_diag": run_ifbench_diag,
 }
 
 
