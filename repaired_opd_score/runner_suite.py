@@ -103,6 +103,13 @@ def run_bfcl_extra():
     return run(_out())
 
 
+def run_clean():
+    import run_clean as dispatcher
+
+    dispatcher.main()
+    return _out()
+
+
 SUITES = {
     "mmlu": run_mmlu,
     "gsm": run_chat,
@@ -111,7 +118,42 @@ SUITES = {
     "math_sample": run_math_sample,
     "ifbench_diag": run_ifbench_diag,
     "bfcl_extra": run_bfcl_extra,
+    "clean": run_clean,
 }
+
+
+def _validate(suite: str, out: Path) -> None:
+    """Reject empty or partial suites before writing any completion receipt."""
+    required = []
+    if suite in ("math_sample", "ifbench_diag", "bfcl_extra", "clean"):
+        required = ["final.json"]
+        if suite == "clean":
+            data = json.loads((out / "final.json").read_text())
+            if not data.get("summary", {}).get("n_generations"):
+                raise RuntimeError("clean suite produced zero generations")
+    elif suite == "math":
+        required = ["final.json"]
+    elif suite == "mmlu":
+        tasks = [x for x in os.environ.get("EVAL_MMLU_TASKS", "mmlu_indic,mmlu_pro_indic").split(",") if x]
+        required = [f"{task}_think.json" for task in tasks
+                    if task in ("mmlu_indic", "mmlu_pro_indic")]
+    elif suite in ("gsm", "chat"):
+        name = os.environ.get("EVAL_MODEL_NAME")
+        if name:
+            required = [f"{name}.json"]
+    missing = [name for name in required if not (out / name).exists()]
+    if required and missing:
+        raise RuntimeError(f"{suite} produced no validated result: missing {missing}")
+    if suite == "bfcl_extra":
+        data = json.loads((out / "final.json").read_text())
+        if not data.get("summary", {}).get("n"):
+            raise RuntimeError("BFCL selected zero examples")
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
 
 
 def main():
@@ -122,7 +164,9 @@ def main():
     tasks = os.environ.get("EVAL_MMLU_TASKS") or os.environ.get("EVAL_GSM_TASKS")
     print(json.dumps({"suite": suite, "tag": os.environ.get("EVAL_TAG"),
                       "engine": engine, "thinking": "high", "tasks": tasks}), flush=True)
-    out = SUITES[suite]()
+    result = SUITES[suite]()
+    out = result if isinstance(result, Path) else _out()
+    _validate(suite, out)
     done = {
         "suite": suite,
         "tag": os.environ.get("EVAL_TAG"),
@@ -138,8 +182,9 @@ def main():
         "out": str(out),
         "status": "complete",
     }
-    (WORK / "done.json").write_text(json.dumps(done, indent=2))
-    (out / "done.json").write_text(json.dumps(done, indent=2))
+    blob = json.dumps(done, indent=2)
+    _atomic_write(out / "done.json", blob)
+    _atomic_write(WORK / "done.json", blob)
     print(json.dumps({"ALL_DONE": done}), flush=True)
 
 

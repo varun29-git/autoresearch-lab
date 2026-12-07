@@ -1,0 +1,58 @@
+{
+  "scope": "Direct S3 tensor audit of the AntiDoom baseline and released checkpoint. No training implication is asserted.",
+  "baseline": {
+    "s3": "s3://nemotron-training-data-us-east-1/spark-cpt/antidoom-opd-20261206/model/",
+    "model_sha256": "428f04df18b5ee623fcd9a733e87204672673a7f8068c7b991919524f114e558",
+    "size": 3146905152,
+    "tensors": 226,
+    "effective_output_head": "model.embedding.weight (tied)",
+    "embedding_sha256": "270e5410a1349c240bba2792a23db942c3d0148ca104e13788dbf642f9d2e94f"
+  },
+  "release": {
+    "s3": "s3://nemotron-training-data-us-east-1/spark-cpt/antidoom-opd-20261206/release-format-20261206/model/",
+    "model_sha256": "9b342bcbe528c4ad6c0d1736afd8776599379e9a3393589f8084fce0e11e1607",
+    "size": 3415340728,
+    "tensors": 227,
+    "effective_output_head": "lm_head.weight (untied)",
+    "head_sha256": "fe84f3000fce6cd101ac7598bbece61b7d040fc18a5f95e65db0e58e4a3aadd2",
+    "input_embedding": {
+      "sha256": "270e5410a1349c240bba2792a23db942c3d0148ca104e13788dbf642f9d2e94f",
+      "equals_baseline_embedding_bitwise": true,
+      "equals_release_head_bitwise": false
+    }
+  },
+  "head_comparison": {
+    "shape": [65536, 2048],
+    "dtype": "BF16",
+    "bitwise_changed_rows": 65536,
+    "quantization_scale_deltas": {
+      "rowmax_gt_0.0001": 61928,
+      "rowmax_gt_0.0005": 3562,
+      "rowmax_gt_0.001": 2,
+      "rowmax_gt_0.005": 0
+    },
+    "substantive_rows": [
+      {
+        "row_id": 104,
+        "token": "{",
+        "max_abs_delta": 0.002197265625,
+        "row_l2_delta": 0.0541437015028171
+      },
+      {
+        "row_id": 11587,
+        "token": "```",
+        "max_abs_delta": 0.0023193359375,
+        "row_l2_delta": 0.054134582450278655
+      }
+    ],
+    "interpretation": "The two substantive output-head changes target JSON brace and code-fence tokens. The remaining differences are consistent with BF16 rounding during untie/export, not 65,536 independently retrained rows."
+  },
+  "release_receipt": {
+    "frozen_body_bit_identical": true,
+    "changed_output_head_rows": 2,
+    "selected_candidate": "format",
+    "steps": 8,
+    "model_sha256": "9b342bcbe528c4ad6c0d1736afd8776599379e9a3393589f8084fce0e11e1607"
+  },
+  "remaining_question": "Recover and hash-verify the pre-format untied-head checkpoint to prove that the two substantive rows are attributable to the final format FTPO stage rather than an earlier repair step. Until then, causal claims are limited to released model vs original tied-head baseline."
+}

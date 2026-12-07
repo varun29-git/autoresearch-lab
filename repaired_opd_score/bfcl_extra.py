@@ -14,14 +14,51 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import statistics
 from collections import Counter
 
-from spark_cpt.chat_eval import ARG, CALL, same, schema, value
-
 WORK = Path("/root/w")
 REPO = "gorilla-llm/Berkeley-Function-Calling-Leaderboard"
+
+CALL = re.compile(r"<tool_call>(.*?)</tool_call>", re.S)
+ARG = re.compile(r"<arg_key>(.*?)</arg_key><arg_value>(.*?)</arg_value>", re.S)
+
+
+def schema(params: dict) -> dict:
+    """BFCL's Python-flavoured types to JSON schema types."""
+    kinds = {"dict": "object", "float": "number", "tuple": "array", "any": "string"}
+    out = dict(params)
+    if "type" in out:
+        out["type"] = kinds.get(out["type"], out["type"])
+    for key in ("properties",):
+        if key in out:
+            out[key] = {k: schema(v) for k, v in out[key].items()}
+    if "items" in out:
+        out["items"] = schema(out["items"])
+    return out
+
+
+def value(text: str):
+    text = text.strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return text
+
+
+def same(a, b) -> bool:
+    if isinstance(b, str) and isinstance(a, str):
+        return a.strip().lower() == b.strip().lower()
+    if isinstance(b, (int, float)) and isinstance(a, (int, float)) and not isinstance(a, bool):
+        return float(a) == float(b)
+    if isinstance(b, list) and isinstance(a, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    if isinstance(b, dict) and isinstance(a, dict):
+        return all(k in a and any(same(a[k], v) for v in (vals if isinstance(vals, list) else [vals]))
+                   for k, vals in b.items() if not (isinstance(vals, list) and "" in vals and k not in a))
+    return a == b
 
 
 def parse_calls(text: str) -> list[dict]:
@@ -106,7 +143,11 @@ def load_rows(category: str, limit: int):
         path = hf_hub_download(REPO, name, repo_type="dataset")
         return [json.loads(line) for line in open(path, encoding="utf-8") if line.strip()]
 
-    questions = load(f"BFCL_v3_{category}.json")[:limit]
+    questions = load(f"BFCL_v3_{category}.json")
+    if limit is not None:
+        questions = questions[:limit]
+    if not questions:
+        raise ValueError(f"BFCL category {category} selected zero rows")
     answers = {}
     if category != "irrelevance":
         answers = {row["id"]: row["ground_truth"] for row in
@@ -125,7 +166,8 @@ def run(out: Path) -> dict:
 
     categories = [x for x in os.environ.get(
         "BFCL_CATEGORIES", "multiple,parallel,irrelevance").split(",") if x]
-    limit = int(os.environ.get("BFCL_LIMIT", "0"))
+    limit_value = int(os.environ.get("BFCL_LIMIT", "0"))
+    limit = None if limit_value <= 0 else limit_value
     config = {key: value for key, value in
               json.loads((WORK / "engine_config.json").read_text()).items() if value is not None}
     context = int(config["max_model_len"])

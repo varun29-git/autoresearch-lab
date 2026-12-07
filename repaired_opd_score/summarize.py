@@ -49,11 +49,15 @@ def fetch() -> None:
             (target / name).write_bytes(body)
             print(f"{tag}: {name} {len(body)} bytes")
         archive = target / "results.tar.gz"
+        extracted = target / "results"
+        if extracted.exists():
+            import shutil
+            shutil.rmtree(extracted)
         if archive.exists() and archive.stat().st_size:
             try:
                 with tarfile.open(archive) as tar:
-                    tar.extractall(target)
-            except tarfile.TarError as error:
+                    tar.extractall(target, filter="data")
+            except (tarfile.TarError, TypeError) as error:
                 print(f"{tag}: results.tar.gz not extractable yet ({error})")
 
 
@@ -123,7 +127,9 @@ def math_report() -> dict | None:
 
 
 def capped(items: list[dict], cap: int) -> int:
-    return sum(1 for item in items if item.get("generated_tokens", 0) >= cap - 512)
+    return sum(1 for item in items
+               if item.get("generated_tokens", 0) >=
+               cap - int(item.get("prompt_tokens", 0)) - 1)
 
 
 def report() -> None:
