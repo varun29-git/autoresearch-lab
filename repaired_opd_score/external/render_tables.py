@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import plan_rerun
+
 HERE = Path(__file__).resolve().parent
 
 GENERAL = [
@@ -156,6 +158,8 @@ def main() -> None:
         "> `†` = value from the MobileLLM-R2 comparison table; `‡` = value from the",
         "> MiniCPM5-2B comparison table; unmarked = the model's own card. `—` = not",
         "> reported. See `EXTERNAL_BENCHMARKS.json` for the full row-level manifest.",
+        "> Sarvam-M and IndicGemma have no published benchmark table and appear only",
+        "> in the rerun spec.",
         "",
         render_matrix("Latest general models", GENERAL, GENERAL_COLS, rows, ours,
                       "Ministral 3 3B reports MATH Maj@1 83.0, not MATH-500, so the MATH-500 cell is left blank. "
@@ -195,18 +199,37 @@ def main() -> None:
         "Rerun these models through the clean harness before claiming a win or loss.",
         "Contexts: MATH-500 32K, other thinking-heavy tasks 16K, code 8K. Greedy",
         "decoding, natural completion, no forced closure, no repetition detector.",
+        "The machine-readable spec is `rerun_specs.json`; `plan_rerun.py` validates it",
+        "and prints dry-run commands without launching a GPU. Architecture and",
+        "template flags are recorded in `tokenizer_probe.json`.",
         "",
-        "| Priority | Model | Benchmarks | Notes |",
-        "|---:|---|---|---|",
-        "| 1 | Qwen3.5-2B | MATH-500, GSM8K, IFEval, IFBench, BFCL v3 | Closest general baseline; resolves the 67.8 vs 85.8 MATH conflict. |",
-        "| 2 | Gemma 4 E2B it | MATH-500, GSM8K, IFEval, IFBench, BFCL v3 | Resolves the 77.4 vs 85.4 MATH conflict. |",
-        "| 3 | Ministral 3 3B | MATH-500, GSM8K, IFEval, IFBench, BFCL v3 | No GSM8K in the 2512 card. |",
-        "| 4 | LFM3-1.7B | MATH-500, GSM8K, IFEval, IFBench, BFCL v3 | Strong IFEval/IFBench upper bound. |",
-        "| 5 | Granite 4.2 3B | MATH-500, GSM8K, IFEval, IFBench, BFCL v3 | Strong IFBench upper bound. |",
-        "| 6 | Sarvam-1 2B | MILU, ARC-Indic, Belebele | Base-only; needs a completion-style harness. |",
-        "| 7 | Param1 2.9B | MILU, ARC-Indic, Belebele | No MILU/Belebele in the card. |",
-        "| 8 | Param2 17B-A2.4B | MILU, ARC-Indic, Belebele | Resolves the 90.1 vs 36.37 ARC-Indic conflict. |",
-        "| 9 | Sarvam 30B | MILU, ARC-Indic, Belebele | Larger upper bound; may need quantization or multi-GPU. |",
+        "| Priority | Model | Params | Fit | vLLM | Template | Readiness | Tasks |",
+        "|---:|---|---|---|---|---|---|---|",
+    ]
+    spec = plan_rerun.load()
+    for model in sorted(spec["models"], key=lambda m: m["priority"]):
+        tasks = ", ".join(spec["task_sets"][model["task_set"]])
+        out.append(
+            f"| {model['priority']} | {model['id']} | {model['params']} | "
+            f"{model['fit']} | {model['vllm']} | {model['template_mode']} | "
+            f"{plan_rerun.readiness(model)} | {tasks} |"
+        )
+    runs = plan_rerun.expand(spec)
+    counts: dict[str, int] = {}
+    for run in runs:
+        counts[run["readiness"]] = counts.get(run["readiness"], 0) + 1
+    out += [
+        "",
+        f"Expanded runs: {len(runs)} across {len(spec['models'])} models.",
+        "",
+        "| Readiness | Runs | Meaning |",
+        "|---|---:|---|",
+        f"| ready | {counts.get('ready', 0)} | Fits one A10G in BF16 and needs no adapter. |",
+        f"| needs-verification | {counts.get('needs-verification', 0)} | Verify vLLM 0.32.0 support for the architecture first. |",
+        f"| needs-adapter | {counts.get('needs-adapter', 0)} | BFCL tool-call format or completion-style Indic prompt needs an adapter. |",
+        f"| needs-quantization | {counts.get('needs-quantization', 0)} | BF16 is too large for 24GB; use INT4. |",
+        f"| needs-multi-gpu | {counts.get('needs-multi-gpu', 0)} | Needs 4x A10G (g5.12xlarge) or INT4. |",
+        f"| blocked-gated | {counts.get('blocked-gated', 0)} | HF repo requires access approval and a token. |",
         "",
         "No GPU has been launched for this plan. The human authorizes paid evaluation",
         "instances; no training and no H100.",

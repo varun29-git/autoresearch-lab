@@ -29,6 +29,8 @@ MODELS = {
     "krutrim-2-instruct": "krutrim-ai-labs/Krutrim-2-instruct",
     "gnani-evon-v3.3-30b-a3b": "gnani/gnani-evon-v3.3-30B-A3B",
     "bharatgpt-3b-indic": "CoRover/BharatGPT-3B-Indic",
+    "sarvam-m": "sarvamai/sarvam-m",
+    "indicgemma-2b": "Telugu-LLM-Labs/Indic-gemma-2b-finetuned-sft-Navarasa-2.0",
     "minicpm5-2b": "openbmb/MiniCPM5-2B",
     "deepseek-r1-distill-qwen-1.5b": "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
     "xlam-2-1b-fc-r": "Salesforce/xLAM-2-1b-fc-r",

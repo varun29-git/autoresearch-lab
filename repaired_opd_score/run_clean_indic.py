@@ -19,7 +19,8 @@ def main() -> None:
     out = WORK / "results" / os.environ["EVAL_TAG"]
     summary = run(task, langs, WORK / "model", out,
                   cap=int(os.environ.get("CLEAN_CAP", "16384")),
-                  limit=int(os.environ["INDIC_LIMIT"]) if os.environ.get("INDIC_LIMIT") else None)
+                  limit=int(os.environ["INDIC_LIMIT"]) if os.environ.get("INDIC_LIMIT") else None,
+                  template_mode=os.environ.get("CLEAN_TEMPLATE_MODE", "spark_thinking"))
     done = {
         "suite": "clean_indic", "tag": os.environ.get("EVAL_TAG"),
         "task": task, "status": "complete",

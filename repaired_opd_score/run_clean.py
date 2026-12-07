@@ -26,6 +26,7 @@ def main() -> None:
         top_p=float(os.environ.get("CLEAN_TOP_P", "1")),
         seed=int(os.environ.get("CLEAN_SEED", "0")),
         limit=int(os.environ["CLEAN_LIMIT"]) if os.environ.get("CLEAN_LIMIT") else None,
+        template_mode=os.environ.get("CLEAN_TEMPLATE_MODE", "spark_thinking"),
     )
     done = {
         "suite": "clean",

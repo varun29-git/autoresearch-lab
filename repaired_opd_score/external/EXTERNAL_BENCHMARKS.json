@@ -3082,5 +3082,15 @@
       "claimed": 78.0,
       "reason": "Aggregator estimate, not a model-card measurement."
     }
+  ],
+  "models_without_published_numbers": [
+    {
+      "model": "sarvam-m",
+      "reason": "Card reports relative gains (+20% Indic, +21.6% math) but no absolute benchmark table."
+    },
+    {
+      "model": "indicgemma-2b",
+      "reason": "Card has no benchmark table; it is an Alpaca-style LoRA fine-tune."
+    }
   ]
 }

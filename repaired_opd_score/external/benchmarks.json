@@ -70,6 +70,7 @@
       "family": "general",
       "source_card": "external/model_cards/qwen3.5-2b.md",
       "source_url": "https://huggingface.co/Qwen/Qwen3.5-2B",
+      "published_numbers": true,
       "benchmarks": {
         "mmlu_pro": [
           {
@@ -296,6 +297,7 @@
       "family": "general",
       "source_card": "external/model_cards/gemma-4-e2b-it.md",
       "source_url": "https://huggingface.co/google/gemma-4-E2B-it",
+      "published_numbers": true,
       "benchmarks": {
         "mmlu_pro": [
           {
@@ -474,6 +476,7 @@
       "family": "general",
       "source_card": "external/model_cards/ministral-3-3b-instruct-2512.md",
       "source_url": "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512",
+      "published_numbers": true,
       "benchmarks": {
         "aime25": [
           {
@@ -584,6 +587,7 @@
       "family": "general",
       "source_card": "external/model_cards/lfm3-1.7b.md",
       "source_url": "https://huggingface.co/LiquidAI/LFM3-1.7B",
+      "published_numbers": true,
       "benchmarks": {
         "bfcl_v4": [
           {
@@ -634,6 +638,7 @@
       "family": "general",
       "source_card": "external/model_cards/granite-4.2-3b.md",
       "source_url": "https://huggingface.co/ibm-granite/granite-4.2-3b",
+      "published_numbers": true,
       "benchmarks": {
         "bfcl_v4": [
           {
@@ -694,6 +699,7 @@
       "family": "general",
       "source_card": "external/model_cards/mobilellm-r2-2.5b.md",
       "source_url": "https://huggingface.co/facebook/MobileLLM-R2-2.5B",
+      "published_numbers": true,
       "benchmarks": {
         "math500": [
           {
@@ -784,6 +790,7 @@
       "family": "general",
       "source_card": "external/model_cards/nanbeige4.2-3b.md",
       "source_url": "https://huggingface.co/Nanbeige/Nanbeige4.2-3B",
+      "published_numbers": true,
       "benchmarks": {
         "gpqa": [
           {
@@ -864,6 +871,7 @@
       "family": "indic",
       "source_card": "external/model_cards/sarvam-1.md",
       "source_url": "https://huggingface.co/sarvamai/sarvam-1",
+      "published_numbers": true,
       "benchmarks": {
         "mmlu": [
           {
@@ -914,6 +922,7 @@
       "family": "indic",
       "source_card": "external/model_cards/param1-2.9b-instruct.md",
       "source_url": "https://huggingface.co/bharatgenai/Param-1-2.9B-Instruct",
+      "published_numbers": true,
       "benchmarks": {
         "arc_challenge": [
           {
@@ -1064,6 +1073,7 @@
       "family": "indic",
       "source_card": "external/model_cards/param2-17b-a2.4b-thinking.md",
       "source_url": "https://huggingface.co/bharatgenai/Param2-17B-A2.4B-Thinking",
+      "published_numbers": true,
       "benchmarks": {
         "arc_challenge": [
           {
@@ -1264,6 +1274,7 @@
       "family": "indic",
       "source_card": "external/model_cards/sarvam-30b.md",
       "source_url": "https://huggingface.co/sarvamai/sarvam-30b",
+      "published_numbers": true,
       "benchmarks": {
         "math500": [
           {
@@ -1444,6 +1455,7 @@
       "family": "indic",
       "source_card": "external/model_cards/krutrim-2-instruct.md",
       "source_url": "https://huggingface.co/krutrim-ai-labs/Krutrim-2-instruct",
+      "published_numbers": true,
       "benchmarks": {
         "hellaswag": [
           {
@@ -1684,6 +1696,7 @@
       "family": "indic",
       "source_card": "external/model_cards/gnani-evon-v3.3-30b-a3b.md",
       "source_url": "https://huggingface.co/gnani/gnani-evon-v3.3-30B-A3B",
+      "published_numbers": true,
       "benchmarks": {
         "milu": [
           {
@@ -1794,6 +1807,7 @@
       "family": "indic",
       "source_card": "external/model_cards/bharatgpt-3b-indic.md",
       "source_url": "https://huggingface.co/CoRover/BharatGPT-3B-Indic",
+      "published_numbers": true,
       "benchmarks": {
         "mmlu": [
           {
@@ -2007,6 +2021,26 @@
         ]
       }
     },
+    "sarvam-m": {
+      "repo": "sarvamai/sarvam-m",
+      "params": "24B",
+      "license": "Apache-2.0",
+      "family": "indic",
+      "source_card": "external/model_cards/sarvam-m.md",
+      "source_url": "https://huggingface.co/sarvamai/sarvam-m",
+      "published_numbers": false,
+      "benchmarks": {}
+    },
+    "indicgemma-2b": {
+      "repo": "Telugu-LLM-Labs/Indic-gemma-2b-finetuned-sft-Navarasa-2.0",
+      "params": "2B",
+      "license": "Gemma terms",
+      "family": "indic",
+      "source_card": "external/model_cards/indicgemma-2b.md",
+      "source_url": "https://huggingface.co/Telugu-LLM-Labs/Indic-gemma-2b-finetuned-sft-Navarasa-2.0",
+      "published_numbers": false,
+      "benchmarks": {}
+    },
     "minicpm5-2b": {
       "repo": "openbmb/MiniCPM5-2B",
       "params": "2B",
@@ -2014,6 +2048,7 @@
       "family": "specialist",
       "source_card": "external/model_cards/minicpm5-2b.md",
       "source_url": "https://huggingface.co/openbmb/MiniCPM5-2B",
+      "published_numbers": true,
       "benchmarks": {
         "math500": [
           {
@@ -2134,6 +2169,7 @@
       "family": "specialist",
       "source_card": "external/model_cards/deepseek-r1-distill-qwen-1.5b.md",
       "source_url": "https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
+      "published_numbers": true,
       "benchmarks": {
         "aime2024": [
           {
@@ -2204,6 +2240,7 @@
       "family": "specialist",
       "source_card": "external/model_cards/xlam-2-1b-fc-r.md",
       "source_url": "https://huggingface.co/Salesforce/xLAM-2-1b-fc-r",
+      "published_numbers": true,
       "benchmarks": {}
     }
   }

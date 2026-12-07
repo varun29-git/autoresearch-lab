@@ -65,15 +65,26 @@ def load_rows(task: str, limit: int | None = None) -> list[dict[str, Any]]:
     return rows
 
 
-def render_prompt(tokenizer, task: str, row: dict[str, Any]) -> str:
-    text = tokenizer.apply_chat_template(
-        prompt_messages(task, row),
-        tokenize=False,
-        add_generation_prompt=True,
-        enable_thinking=True,
-        reasoning_effort="high",
-    )
-    if task == "math500" and (not text.endswith("<think>") or "thinking_effort=high" not in text):
+def render_prompt(tokenizer, task: str, row: dict[str, Any],
+                  template_mode: str = "spark_thinking") -> str:
+    messages = prompt_messages(task, row)
+    if template_mode == "completion":
+        # Base completion model: no chat template, raw prompt only.
+        return messages[0]["content"]
+    kwargs: dict[str, Any] = dict(tokenize=False, add_generation_prompt=True)
+    if template_mode == "spark_thinking":
+        kwargs.update(enable_thinking=True, reasoning_effort="high")
+    elif template_mode == "thinking":
+        kwargs.update(enable_thinking=True)
+    elif template_mode == "reasoning":
+        kwargs.update(reasoning_effort="high")
+    elif template_mode == "plain":
+        pass
+    else:
+        raise ProtocolError(f"unknown template_mode: {template_mode}")
+    text = tokenizer.apply_chat_template(messages, **kwargs)
+    if template_mode == "spark_thinking" and task == "math500" and (
+            not text.endswith("<think>") or "thinking_effort=high" not in text):
         raise ProtocolError("chat template did not enable high-effort thinking")
     return text
 
@@ -234,7 +245,7 @@ def validate(items: list[dict[str, Any]], rows: list[dict[str, Any]], samples: i
 
 def run(task: str, model_dir: Path, out: Path, *, cap: int, samples: int = 1,
         temperature: float = 0.0, top_p: float = 1.0, seed: int = 0,
-        limit: int | None = None) -> dict[str, Any]:
+        limit: int | None = None, template_mode: str = "spark_thinking") -> dict[str, Any]:
     from transformers import AutoTokenizer
     from vllm import LLM, SamplingParams
     from vllm.inputs import TokensPrompt
@@ -245,16 +256,19 @@ def run(task: str, model_dir: Path, out: Path, *, cap: int, samples: int = 1,
     tokenizer = AutoTokenizer.from_pretrained(model_dir, trust_remote_code=True)
     eos_id = tokenizer.eos_token_id
     rows = load_rows(task, limit)
-    prompts = [render_prompt(tokenizer, task, row) for row in rows]
+    prompts = [render_prompt(tokenizer, task, row, template_mode) for row in rows]
     encoded = [tokenizer(p, add_special_tokens=False)["input_ids"] for p in prompts]
     effective_caps = [max(1, min(cap, context - len(ids) - 1)) for ids in encoded]
     scorer = SCORERS[task]()
-    fingerprint = sha256_bytes(json.dumps({
+    fingerprint_payload = {
         "protocol": PROTOCOL_VERSION, "task": task, "cap": cap,
         "samples": samples, "temperature": temperature, "top_p": top_p,
         "seed": seed, "limit": limit, "model": os.environ.get("EVAL_MODEL_SHA256"),
         "context": context,
-    }, sort_keys=True).encode())
+    }
+    if template_mode != "spark_thinking":
+        fingerprint_payload["template_mode"] = template_mode
+    fingerprint = sha256_bytes(json.dumps(fingerprint_payload, sort_keys=True).encode())
     out.mkdir(parents=True, exist_ok=True)
     checkpoint = out / "checkpoint.jsonl"
     manifest = out / "checkpoint_manifest.json"
@@ -336,6 +350,7 @@ def run(task: str, model_dir: Path, out: Path, *, cap: int, samples: int = 1,
         "top_p": top_p,
         "samples": samples,
         "thinking": "high",
+        "template_mode": template_mode,
         "engine_args": {k: v for k, v in engine_args.items() if k != "model"},
         "code_hash": os.environ.get("EVAL_CODE_HASH"),
     })

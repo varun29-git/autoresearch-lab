@@ -27,7 +27,8 @@ def _rows(module, spec: dict, data: dict, code: str) -> list[dict]:
 
 
 def run(task: str, langs: list[str], model_dir: Path, out: Path, *, cap: int,
-        limit: int | None = None, shots: int | None = None) -> dict[str, Any]:
+        limit: int | None = None, shots: int | None = None,
+        template_mode: str = "spark_thinking") -> dict[str, Any]:
     from transformers import AutoTokenizer
     from vllm import LLM, SamplingParams
     from vllm.inputs import TokensPrompt
@@ -60,9 +61,20 @@ def run(task: str, langs: list[str], model_dir: Path, out: Path, *, cap: int,
         prompts = []
         for row in rows:
             text = prefix + module.fmt_item(row["q"], row["opts"]) + "\nGive the letter of the correct choice, and put that letter in \\boxed{}."
-            rendered = tokenizer.apply_chat_template(
-                [{"role": "user", "content": text}], tokenize=False,
-                add_generation_prompt=True, enable_thinking=True, reasoning_effort="high")
+            if template_mode == "completion":
+                rendered = text
+            else:
+                kwargs: dict[str, Any] = dict(tokenize=False, add_generation_prompt=True)
+                if template_mode == "spark_thinking":
+                    kwargs.update(enable_thinking=True, reasoning_effort="high")
+                elif template_mode == "thinking":
+                    kwargs.update(enable_thinking=True)
+                elif template_mode == "reasoning":
+                    kwargs.update(reasoning_effort="high")
+                elif template_mode != "plain":
+                    raise ValueError(f"unknown template_mode: {template_mode}")
+                rendered = tokenizer.apply_chat_template(
+                    [{"role": "user", "content": text}], **kwargs)
             prompts.append(tokenizer(rendered, add_special_tokens=False)["input_ids"])
         caps = [max(1, min(cap, context - len(ids) - 1)) for ids in prompts]
         outputs = llm.generate([TokensPrompt(prompt_token_ids=ids) for ids in prompts],
@@ -112,6 +124,7 @@ def run(task: str, langs: list[str], model_dir: Path, out: Path, *, cap: int,
         "model": os.environ.get("EVAL_MODEL_S3"),
         "model_sha256": os.environ.get("EVAL_MODEL_SHA256"),
         "cap": cap, "context": context,
+        "template_mode": template_mode,
     }
     out.mkdir(parents=True, exist_ok=True)
     blob = json.dumps({"summary": summary, "items": all_items}, ensure_ascii=False, separators=(",", ":"))

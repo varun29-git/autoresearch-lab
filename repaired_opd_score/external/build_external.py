@@ -129,6 +129,24 @@ MODELS = {
         "card": "bharatgpt-3b-indic.md",
         "url": "https://huggingface.co/CoRover/BharatGPT-3B-Indic",
     },
+    "sarvam-m": {
+        "repo": "sarvamai/sarvam-m",
+        "params": "24B",
+        "license": "Apache-2.0",
+        "family": "indic",
+        "card": "sarvam-m.md",
+        "url": "https://huggingface.co/sarvamai/sarvam-m",
+        "published_numbers": False,
+    },
+    "indicgemma-2b": {
+        "repo": "Telugu-LLM-Labs/Indic-gemma-2b-finetuned-sft-Navarasa-2.0",
+        "params": "2B",
+        "license": "Gemma terms",
+        "family": "indic",
+        "card": "indicgemma-2b.md",
+        "url": "https://huggingface.co/Telugu-LLM-Labs/Indic-gemma-2b-finetuned-sft-Navarasa-2.0",
+        "published_numbers": False,
+    },
     "minicpm5-2b": {
         "repo": "openbmb/MiniCPM5-2B",
         "params": "2B",
@@ -609,6 +627,16 @@ def build_manifest(rows: list[dict]) -> dict:
         "rows": rows,
         "conflicts": CONFLICTS,
         "excluded_unverified": EXCLUDED_UNVERIFIED,
+        "models_without_published_numbers": [
+            {
+                "model": "sarvam-m",
+                "reason": "Card reports relative gains (+20% Indic, +21.6% math) but no absolute benchmark table.",
+            },
+            {
+                "model": "indicgemma-2b",
+                "reason": "Card has no benchmark table; it is an Alpaca-style LoRA fine-tune.",
+            },
+        ],
     }
 
 
@@ -622,6 +650,7 @@ def build_summary(rows: list[dict]) -> dict:
             "family": meta["family"],
             "source_card": f"external/model_cards/{meta['card']}",
             "source_url": meta["url"],
+            "published_numbers": meta.get("published_numbers", True),
             "benchmarks": {},
         }
     for row in rows:
