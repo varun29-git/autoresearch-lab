@@ -80,7 +80,33 @@ def gsm_report() -> dict:
         out = FETCH / tag / "results" / tag
         data = load(out / f"{MODEL_NAME}.json")
         if not data:
-            print(f"{tag}: no {MODEL_NAME}.json yet")
+            # A shard may be out of scope (e.g. Malayalam) and stopped before
+            # chat_eval wrote its final JSON. Derive the scored languages from
+            # the per-item checkpoints that were uploaded every five minutes.
+            items = []
+            for path in out.glob("*.jsonl"):
+                for line in path.read_text().splitlines():
+                    try:
+                        item = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if item.get("set") in ("hi", "bn", "ta", "te", "mr", "gu", "kn"):
+                        items.append(item)
+            if not items:
+                print(f"{tag}: no {MODEL_NAME}.json yet")
+                continue
+            summary = {
+                "n": len(items),
+                "accuracy": round(sum(i["correct"] for i in items) / len(items), 4),
+                "closed": round(sum(i["closed"] for i in items) / len(items), 4),
+                "unfinished": round(sum(not i["finished"] for i in items) / len(items), 4),
+                "derived_from_checkpoints": True,
+            }
+            for lang in sorted({i["set"] for i in items}):
+                part = [i for i in items if i["set"] == lang]
+                summary[lang] = round(sum(i["correct"] for i in part) / len(part), 4)
+            rows.setdefault("gsm8k_indic_think", {})[tag] = {
+                "summary": summary, "items": items}
             continue
         for task, value in data.get("tasks", {}).items():
             rows.setdefault(task, {})[tag] = {
