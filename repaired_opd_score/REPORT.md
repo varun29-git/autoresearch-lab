@@ -14,7 +14,14 @@ in `LEGACY_RESULTS.md`.
 
 | Task / metric | Baseline | Repaired | Delta | McNemar p | Transition notes |
 |---|---:|---:|---:|---:|---|
-| No complete paired results yet | — | — | — | — | — |
+| gsm8k:raw | 0.7506 | 0.8302 | +0.0796 | 0.0000 | +171 / -66 |
+| gsm8k:stop_gated | 0.7301 | 0.8287 | +0.0986 | 0.0000 | +189 / -59 |
+| ifbench:raw | 0.2400 | 0.3100 | +0.0700 | 0.0127 | +46 / -25 |
+| ifbench:stop_gated | 0.0967 | 0.2800 | +0.1833 | 0.0000 | +66 / -11 |
+| bfcl:raw | 0.8187 | 0.8219 | +0.0032 | 0.7681 | +24 / -22 |
+| bfcl:stop_gated | 0.7844 | 0.8203 | +0.0359 | 0.0043 | +44 / -21 |
+| sampled-math:raw | 0.5775 | 0.5425 | -0.0350 | 0.0348 | +15 / -29 |
+| sampled-math:stop_gated | 0.5375 | 0.5100 | -0.0275 | 0.0858 | +15 / -26 |
 
 ## Interpretation rules
 
