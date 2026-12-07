@@ -79,7 +79,9 @@ def test_standard_gguf_decoder_matches_every_exported_value(magnitude):
     assert packed.nbytes == w.numel()//256*84
 
 
-def test_pure_teacher_kl_matches_full_logits_gradients_and_has_no_teacher_gradients():
+def test_teacher_jsd_matches_full_logits_gradients_and_has_no_teacher_gradients():
+    from spark_cpt._vendor.trl_gkd import generalized_jsd_loss
+    from spark_cpt.qad_int2 import DIVERGENCE_BETA
     torch.manual_seed(7)
     h = torch.randn(2, 5, 12, requires_grad=True)
     ht = torch.randn(2, 5, 12, requires_grad=True)
@@ -90,12 +92,33 @@ def test_pure_teacher_kl_matches_full_logits_gradients_and_has_no_teacher_gradie
     got.backward(); gradients = h.grad.clone(), w.grad.clone()
     assert ht.grad is None and wt.grad is None
     h.grad = w.grad = None
-    expected = torch.nn.functional.kl_div((h[mask]@w.T).log_softmax(-1),
-        (ht.detach()[mask]@wt.detach().T).log_softmax(-1), log_target=True, reduction='sum')
+    expected = generalized_jsd_loss((h[mask]@w.T).float(), (ht.detach()[mask]@wt.detach().T).float(),
+        beta=DIVERGENCE_BETA, reduction='sum')
     expected.backward()
+    assert DIVERGENCE_BETA == 0.5
     torch.testing.assert_close(got, expected, rtol=1e-5, atol=1e-4)
     torch.testing.assert_close(gradients[0], h.grad, rtol=1e-5, atol=1e-5)
     torch.testing.assert_close(gradients[1], w.grad, rtol=1e-5, atol=1e-5)
+
+
+def test_progressive_reconstruction_never_worsens_native_error_and_uses_outer_levels():
+    from spark_cpt.qad_int2 import code_counts, progressive_reconstruct
+    torch.manual_seed(9)
+    model = tiny()
+    apply_int2(model)
+    before = []
+    for module in model.modules():
+        if isinstance(module, Int2Linear):
+            original = module.weight.detach().clone()
+            before.append((original, (reconstruction(module.weight, module.qad_range)[0]-original).square().mean()))
+    report = progressive_reconstruct(model, steps_4bit=2, steps_2bit=2, lr=1e-3)
+    assert report['outer_levels_populated'] and report['projections'] == len(before)
+    after = [module for module in model.modules() if isinstance(module, Int2Linear)]
+    for module, (original, baseline) in zip(after, before):
+        err = (reconstruction(module.weight, module.qad_range)[0]-original).square().mean()
+        counts = code_counts(module.weight, module.qad_range)
+        assert err <= baseline + 1e-8
+        assert int(counts[0]) > 0 and int(counts[3]) > 0
 
 
 def test_full_spark_quantization_and_rollout_snapshot_do_not_copy_shadow_weights():

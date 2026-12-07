@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -112,7 +113,8 @@ def apply_int2(model):
                 native_tensor_type='Q2_K', effective_decoder_bits=2.625,
                 scale_dtype='float16', range_gradient='upstream ParetoQ SEQ',
                 range_initialization='minimum native-grid block MSE over absmax fractions .5/.65/.8/1/1.25',
-                protected=['tied_embedding_head', 'normalization', 'attention_gates'],
+                protected=['embedding_head', 'normalization', 'attention_gates'],
+                output_head='untied' if model.lm_head is not None else 'tied',
                 projections=[name for name, _ in selected], upstream=upstream_identity())
 
 
@@ -123,6 +125,85 @@ def project_ranges(model):
         raise RuntimeError('nonfinite learned quantization range')
     for alpha in ranges:
         alpha.clamp_(MIN_RANGE, MAX_RANGE)
+
+
+def code_counts(weight, alpha):
+    _, codes, _, _ = reconstruction(weight.detach(), alpha.detach())
+    return torch.bincount(codes.reshape(-1).cpu(), minlength=4)
+
+
+def _fit_grid(module, original, bits, steps, lr):
+    if steps < 1:
+        return
+    if bits == 4:
+        groups = module.weight.detach().reshape(-1, GROUP)
+        module.qad_range.data.copy_(groups.abs().amax(-1, keepdim=True).clamp(MIN_RANGE, MAX_RANGE))
+    opt = torch.optim.AdamW([module.weight, module.qad_range], lr=lr, betas=(.9, .95),
+                             eps=1e-8, weight_decay=0.)
+    def grid_error():
+        if bits == 2:
+            recon = reconstruction(module.weight, module.qad_range)[0]
+        else:
+            recon = StretchedElasticQuant.apply(
+                module.weight.reshape(-1, GROUP), module.qad_range, bits, False).reshape_as(module.weight)
+        return (recon-original).square().mean()
+    best_w = module.weight.detach().clone()
+    best_a = module.qad_range.detach().clone()
+    best = grid_error().detach()
+    for _ in range(steps):
+        opt.zero_grad(set_to_none=True)
+        grid_error().backward()
+        opt.step()
+        with torch.no_grad():
+            module.qad_range.clamp_(MIN_RANGE, MAX_RANGE)
+            err = grid_error()
+        if err <= best:
+            best = err.detach()
+            best_w = module.weight.detach().clone()
+            best_a = module.qad_range.detach().clone()
+    with torch.no_grad():
+        module.weight.copy_(best_w)
+        module.qad_range.copy_(best_a)
+
+
+def progressive_reconstruct(model, steps_4bit=32, steps_2bit=32, lr=1e-4):
+    """4-bit then native 2-bit weight fit. Keep a step only when block MSE falls.
+
+    This is the deployed Q2_K grid. It is weight reconstruction, run once before
+    the first optimizer step. A result worse than absmax clipping is discarded.
+    """
+    if steps_4bit < 0 or steps_2bit < 0 or not np.isfinite(lr) or lr <= 0:
+        raise ValueError('invalid progressive reconstruction budget')
+    modules = [module for module in model.modules() if isinstance(module, Int2Linear)]
+    if not modules:
+        raise ValueError('INT2 adapter required before progressive reconstruction')
+    report = []
+    for module in modules:
+        original = module.weight.detach().clone()
+        with torch.no_grad():
+            baseline_alpha = initial_ranges(original)
+            baseline = (reconstruction(original, baseline_alpha)[0]-original).square().mean()
+        _fit_grid(module, original, 4, steps_4bit, lr)
+        with torch.no_grad():
+            module.qad_range.copy_(initial_ranges(module.weight))
+        _fit_grid(module, original, 2, steps_2bit, lr)
+        with torch.no_grad():
+            final = (reconstruction(module.weight, module.qad_range)[0]-original).square().mean()
+            counts = code_counts(module.weight, module.qad_range)
+            if final > baseline or counts[0] == 0 or counts[3] == 0:
+                module.weight.copy_(original)
+                module.qad_range.copy_(baseline_alpha)
+                final = baseline
+                counts = code_counts(module.weight, module.qad_range)
+                kept = 'absmax'
+            else:
+                kept = 'progressive'
+        if int(counts[0]) == 0 or int(counts[3]) == 0:
+            raise RuntimeError('outer 2-bit levels are empty after reconstruction')
+        report.append(dict(kept=kept, mse=float(final), counts=[int(v) for v in counts]))
+    return dict(steps_4bit=steps_4bit, steps_2bit=steps_2bit, lr=lr,
+                projections=len(report), kept_progressive=sum(r['kept']=='progressive' for r in report),
+                outer_levels_populated=True)
 
 
 def optimizer(model, lr=5e-6, range_lr_multiplier=1.):
@@ -216,16 +297,48 @@ class HiddenForward(torch.nn.Module):
         return self.box.pop()
 
 
-def _kl_chunk(student, teacher, student_weight, teacher_weight):
-    from spark_cpt._vendor.trl_gkd import generalized_jsd_loss
+DIVERGENCE_BETA = 0.5
+
+
+def _fast_jsd(student_logits, teacher_logits, beta=DIVERGENCE_BETA):
+    """Fused generalized JSD; algebraically identical to the TRL reference."""
+    student_log_probs = F.log_softmax(student_logits, dim=-1)
+    teacher_log_probs = F.log_softmax(teacher_logits, dim=-1)
+    log_beta = math.log(beta)
+    log_one_minus_beta = math.log1p(-beta)
+    mixture = torch.logaddexp(student_log_probs + log_one_minus_beta,
+                              teacher_log_probs + log_beta)
+    teacher_probs = teacher_log_probs.exp()
+    student_probs = student_log_probs.exp()
+    kl_teacher = (teacher_probs * (teacher_log_probs - mixture)).sum(-1)
+    kl_student = (student_probs * (student_log_probs - mixture)).sum(-1)
+    return (beta * kl_teacher + (1 - beta) * kl_student).sum()
+
+
+def _kl_chunk_impl(student, teacher, student_weight, teacher_weight):
     logits = F.linear(student, student_weight).float()
     with torch.no_grad():
         target = F.linear(teacher, teacher_weight).float()
-    return generalized_jsd_loss(logits, target, beta=0., reduction='sum')
+    return _fast_jsd(logits, target)
+
+
+def _kl_chunk(student, teacher, student_weight, teacher_weight):
+    """Fused head/JSD chunk.
+
+    This runs inside ``torch.utils.checkpoint``. Compiling it here is unsafe:
+    Dynamo's pack hook raises ``_StopRecomputationError`` during the checkpoint
+    recompute and corrupts the checkpoint state, so the fused eager path is used.
+    """
+    return _kl_chunk_impl(student, teacher, student_weight, teacher_weight)
+
+
+def output_weight(model):
+    """Input and output projections remain distinct for a repaired untied teacher."""
+    return model.output_weight
 
 
 def forward_kl_sum(student, teacher, student_weight, teacher_weight, mask, chunk=256):
-    """Full-vocabulary teacher KL with bounded token chunks and frozen teacher."""
+    """Full-vocabulary generalized JSD at beta 0.5, in bounded token chunks."""
     from torch.utils.checkpoint import checkpoint
     if chunk < 1 or student.shape != teacher.shape or student.shape[:-1] != mask.shape:
         raise ValueError('hidden/mask alignment or chunk differs')

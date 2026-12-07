@@ -9,18 +9,29 @@ repository root; keep configurations, receipts, data and outputs outside Git.
 
 | Primary implementation/evidence | Decision |
 | --- | --- |
-| [Meta ParetoQ](https://github.com/facebookresearch/ParetoQ), [paper](https://arxiv.org/html/2502.02631v2) | Use its released four-level SEQ quantizer and weight/range backward functions. The paper finds substantially different adaptation behavior at two bits and below; a short conversion run is not evidence of full recovery. |
-| [NVIDIA QAD](https://arxiv.org/abs/2601.20088) | Use the selected dense checkpoint as a frozen teacher with full-vocabulary KL. Its reported recovery concerns NVFP4; it does not establish equivalent recovery for our INT2 Spark. |
-| [PyTorch TorchAO/PARQ](https://pytorch.org/blog/quantization-aware-training-in-torchao-ii/) | Established alternatives, but the documented accelerated paths and prototype results do not establish an end-to-end INT2 Spark path on MI300X. Do not assume CUDA kernels work on ROCm. |
-| [QUASAR released code](https://github.com/vincentcounathe/quasar-qat) | Promising saliency-aware reconstruction challenger. Its reported INT2 results warrant comparison, but its quantizer, native packing and training cost must be qualified before replacing this admitted recipe. It is not included in this implementation. |
-| [Low-bit on-policy distillation](https://arxiv.org/abs/2609.26708) | Supports a separate reasoning recovery stage: fixed-prefix QAD can leave long generation failures. Our optional implementation applies teacher KL on quantized-student prefixes; it does not reproduce the paper's combined verifier-reward algorithm or claim its benchmark gains. |
+| [G²PTQ](https://arxiv.org/abs/2609.31009), [MIT code](https://github.com/G2PTQ/G2PTQ) | Use fresh block gradients and output-group Fisher Hessians, exact trust-region gradient compensation, activation ordering and true-sequential QKV/output/gate-up/down stages on the exact Q2_K grid. The adaptation pins revision `4cae20597cb4bc66c8699adb67b7ff001514c932`; its license is in `_vendor/G2PTQ-LICENSE`. |
+| [Qronos](https://arxiv.org/abs/2505.11695), [GPTAQ](https://arxiv.org/abs/2504.02692), [GPTQ](https://arxiv.org/abs/2210.17323) | Use the asymmetric teacher/current-input interpretation and damped Cholesky error diffusion. This corrects accumulated activation drift rather than minimizing weight MSE alone. |
+| [Meta ParetoQ](https://github.com/facebookresearch/ParetoQ), [paper](https://arxiv.org/html/2502.02631v2) | Retain its released four-level SEQ weight/range backward for matched recovery. Two-bit adaptation is substantial; initialization alone is not evidence of recovery. |
+| [NVIDIA QAD](https://arxiv.org/abs/2601.20088) | Use the selected dense checkpoint as a frozen teacher. Its NVFP4 evidence does not establish equivalent INT2 Spark recovery. |
+| [QuIP#](https://arxiv.org/abs/2402.04396), [QTIP](https://arxiv.org/abs/2406.11235), [VPTQ](https://arxiv.org/abs/2409.17066), [AQLM](https://arxiv.org/abs/2401.06118) | Frontier vector/trellis representations and rotations are not drop-in Q2_K. Do not claim their quality or bitrate without a separate Spark graph/kernel qualification. |
+| [PV-Tuning](https://arxiv.org/abs/2405.14852) | STE is not assumed globally optimal. Compare equal-budget recovery candidates rather than inferring the best result from initialization. |
+| [Low-bit on-policy distillation](https://arxiv.org/abs/2609.26708) | Optional quantized-student-prefix recovery remains separate; the implementation does not reproduce the paper's verifier-reward algorithm. |
 
-The upstream ParetoQ source is vendored **unchanged**, including its BSD license,
-at `4cdfa0f1ae6936565d4043639530baaac7dc316a`. Its checksum is checked at adapter
-installation. KL uses the repository's already-vendored Hugging Face TRL loss
-with `beta=0`. Distributed reduction is PyTorch DDP, and exact checkpoints reuse
-the existing OPD publisher. GGUF serialization/dequantization use upstream
-llama.cpp, rather than a new container format or inference kernel.
+The upstream ParetoQ source remains unchanged at
+`4cdfa0f1ae6936565d4043639530baaac7dc316a`, including its BSD license. The
+current objective is generalized JSD with `beta=0.5`, using the vendored TRL
+loss; fields named `teacher_kl` are retained for checkpoint compatibility but
+must not be interpreted as pure KL. Distributed reduction is PyTorch DDP, and
+exact checkpoints reuse the existing OPD publisher. GGUF
+serialization/dequantization uses upstream llama.cpp.
+
+For a linear layer, the initialization targets
+\(\|XW-\widetilde XQ\|_F^2/2\), where \(X\) is the teacher input,
+\(\widetilde X\) is the current partially quantized input, and \(Q\) lies on
+the deployed grid. G²PTQ adds a trust-region-scaled exact gradient term to the
+usual \(H^{-1}\) Cholesky compensation. Intermediate stages match teacher block
+outputs by MSE; the last block uses full-vocabulary generalized JSD. Alpha is
+selected on held-back training rows, never validation rows.
 
 ## What the trained model represents
 
@@ -32,12 +43,16 @@ llama.cpp, rather than a new container format or inference kernel.
 * **84 bytes per 256 weights = 2.625 effective decoder bits per weight**.
   Two-bit codes do not imply two effective bits for the whole model.
 * Tied embeddings/output head, attention gates and normalization remain high
-  precision. Their memory, GGUF metadata and KV cache must be counted separately.
+  precision. A repaired teacher may instead carry an explicitly **untied** output
+  head; both projections remain high precision and are never quantized. Their
+  memory, GGUF metadata and KV cache must be counted separately. The original
+  dense fallback remains available.
 * This constrained Q2_K grid is not a general learned 16-weight-subgroup Q2_K
   quantizer. The deployment compatibility tradeoff is explicit.
-* Initial clipping picks the lowest block reconstruction MSE among five fixed
-  fractions of absolute maximum, evaluated on the native FP16 grid. This cannot
-  worsen that weight-MSE baseline; it does not prove better task accuracy.
+* The `weight_mse` control retains the original five-fraction native-grid
+  clipping and progressive reconstruction. G²PTQ uses a 31-point
+  Hessian-diagonal-weighted range search and compensated rounding. Neither
+  weight-MSE result proves better task accuracy.
 
 Training keeps FP32 shadows and AdamW state and runs BF16 matrix operations.
 There is **no packed-INT2 training-speed claim**. Dense FP8 forwards that would
@@ -149,6 +164,61 @@ Set the budget from available unique targets and measured time; **500M is not
 a demonstrated overnight capacity or a promised sufficient recovery budget**.
 The reader stops at one complete catalog pass and does not silently repeat it.
 
+## Standalone G²PTQ initialization
+
+Add these fields to an admitted external configuration; the existing dense,
+tokenizer, train/validation, data-admission and output fields remain required:
+
+```json
+{
+  "ptq_output": "/data/qad/g2ptq-init",
+  "init_method": "g2ptq",
+  "calibration_rows": 16,
+  "autotune_rows": 1,
+  "channel_groups": 4,
+  "alphas": [0.0, 0.5, 1.0, 2.0, 3.0],
+  "true_sequential": true,
+  "template": "/data/qad/native-template/template.gguf",
+  "llama_cpp": "/opt/llama.cpp"
+}
+```
+
+Build the native template first as described below. Then, on an existing
+non-H100 GPU, invoke (this command performs model computation; it is not a CPU
+admission check):
+
+```sh
+python -m spark_cpt.qad_ptq --config /data/qad/preparation/config.json
+# After an interrupted run with an unchanged contract:
+python -m spark_cpt.qad_ptq --config /data/qad/preparation/config.json --resume
+```
+
+The driver uses only training rows for calibration and disjoint held-back
+training rows for alpha selection. It streams current-layer teacher/student
+activations, refreshes statistics at each true-sequential stage, and saves
+per-block states plus a source/data/model-bound contract. It emits `state.pt`
+with FP32 shadows and native ranges, and optionally a direct GGUF candidate.
+Set `init_method=weight_mse` and use a different `ptq_output` for the matched
+original initializer. Never compare candidates with different calibration rows
+or recovery budgets.
+
+To initialize recovery from the selected result, add this exact binding to a
+fresh QAD configuration (a resumed QAD run must retain the same binding):
+
+```json
+{
+  "ptq_init": {
+    "path": "/data/qad/g2ptq-init/state.pt",
+    "sha256": "SHA256_OF_STATE_PT"
+  }
+}
+```
+
+Without `ptq_init`, QAD retains the original progressive weight-MSE behavior.
+The handoff strictly checks the dense teacher, tokenizer, training-data and
+source identities. It does not convert a PTQ state into a fake exact-training
+checkpoint; QAD creates its own optimizer and checkpoint boundary.
+
 ## Two-rank admission and continuation
 
 Use an environment with PyTorch 2.8+ and its matching ROCm stack, NumPy,
@@ -242,7 +312,9 @@ python -m spark_cpt.qad_export \
 The exporter writes trained codes and FP16 deployment scales directly, splits
 the fused gate/up tensors, and replaces every template tensor. It verifies every
 tensor with the official independent GGUF decoder before atomic publication.
-No round-to-nearest quantization of FP32 shadows occurs at export.
+No round-to-nearest quantization of FP32 shadows occurs at export. Standalone
+PTQ uses the same `write_gguf` implementation when `template` is configured and
+writes a PTQ-specific manifest rather than a QAD training receipt.
 
 **Exact weight reconstruction is not whole-model arithmetic equivalence.**
 BF16 training GEMMs and native GGML activation/matmul arithmetic can differ.
@@ -250,15 +322,18 @@ The exporter marks quality and target-device qualification false.
 
 ## Quality selection and evidence
 
-Held-out KL selects recovery candidates, not a release winner. Compare the
-selected dense teacher, quantized BF16 materialization, and actual Q2_K artifact
-on the same held-out math, executable code, science, instruction/tool following,
-English and all seven Indic tasks. Keep prompts, modes, sampling and caps equal.
-Measure answer correctness, unsupported claims, repetitions, unfinished thinking,
-cap-hit rates, latency and memory. Include long high-thinking tasks; a small
-short-answer set cannot establish reasoning recovery. Use paired uncertainty
-estimates before interpreting small score changes. Preserve the dense release
-fallback until the actual artifact meets the approved quality margins.
+Held-out generalized JSD selects recovery candidates, not a release winner.
+First compare weight-MSE and G²PTQ initialization on identical rows, then run
+equal-budget recovery pilots. Use the existing worst-group-relative-JSD then
+mean-JSD selection rule with paired uncertainty; never select by training loss
+or weight MSE. Compare the selected dense teacher, quantized BF16
+materialization, and actual Q2_K artifact on the same held-out math, executable
+code, science, instruction/tool following, English and all seven Indic tasks.
+Keep prompts, modes, sampling and caps equal. Measure answer correctness,
+unsupported claims, repetitions, unfinished thinking, cap-hit rates, latency,
+memory and exact artifact bytes/bitrate. Include long high-thinking tasks; a
+small short-answer set cannot establish reasoning recovery. Preserve the dense
+release fallback until the actual artifact meets the approved quality margins.
 
 Distillation can preserve a teacher's confident mistakes. It cannot by itself
 establish factual grounding, difficult-code correctness, or agent sandbox success.
@@ -267,8 +342,9 @@ Use independently verified targets/rewards for those improvements.
 Local validation commands:
 
 ```sh
-OMP_NUM_THREADS=1 python -m pytest spark_cpt/test_qad_int2.py \
-  spark_cpt/test_qad_data.py spark_cpt/test_qad_onpolicy.py \
+OMP_NUM_THREADS=1 python -m pytest spark_cpt/test_qad_g2ptq.py \
+  spark_cpt/test_qad_ptq.py spark_cpt/test_qad_int2.py spark_cpt/test_qad_untied.py \
+  spark_cpt/test_qad_prepare.py spark_cpt/test_qad_data.py spark_cpt/test_qad_onpolicy.py \
   spark_cpt/test_qat.py spark_cpt/test_train_distill.py -q
 torchrun --nnodes=1 --nproc-per-node=2 --master-addr=127.0.0.1 \
   --master-port=29539 -m spark_cpt.test_qad_int2
@@ -294,8 +370,16 @@ A code review found that the saved export defaults to greedy decoding. This can
 amplify a learned loop, but changing temperature does not repair the weights.
 Spark has distinct end-of-thought (ID 4) and end-of-answer (EOS ID 1) actions. A
 repair must preserve the final-answer and EOS path as well as ending thought.
-The current full-vocabulary QAD KL objective and default `on_policy_every=0`
-do not explicitly teach recovery on a teacher's own repetitive prefixes.
+The current full-vocabulary QAD generalized-JSD objective and default
+`on_policy_every=0` do not explicitly teach recovery on a teacher's own
+repetitive prefixes.
+
+The 2026-12-06 repaired teacher passed its frozen repair/retention selection and
+confirmation gates. Its untied output head is preserved by the Spark loader,
+QAD objective, checkpoint inventory and GGUF `output.weight` mapping. Do not
+silently re-tie it. A campaign bundle and audit are available with
+`python -m spark_cpt.qad_prepare`; that preparation still does not replace the
+required two-MI300X native admission or final quality measurements.
 
 The recommended first training candidate is a small, reference-regularized
 teacher stopping-policy adaptation on its own prefixes. Use both continue and

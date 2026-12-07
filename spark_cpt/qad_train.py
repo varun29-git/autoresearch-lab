@@ -25,8 +25,9 @@ import numpy as np
 import torch
 
 from spark_cpt.data import SparkPackedData, file_sha
-from spark_cpt.qad_int2 import (FORMAT, HiddenForward, Int2Linear, apply_int2,
-    forward_kl_sum, optimizer, pack_q2k, project_ranges, reconstruction, unpack_q2k)
+from spark_cpt.qad_int2 import (FORMAT, DIVERGENCE_BETA, HiddenForward, Int2Linear, apply_int2,
+    forward_kl_sum, optimizer, pack_q2k, progressive_reconstruct, project_ranges,
+    reconstruction, unpack_q2k)
 from spark_cpt.opd_checkpoint import rank_rng, restore_rng, publish_exact_payload, link_best_checkpoint
 from specialist_rl.checkpoint_io import CheckpointSpaceError
 from terminus.document_attention import DocumentLayout
@@ -39,7 +40,8 @@ DEFAULTS = dict(lr=1e-5, range_lr_multiplier=1., global_slots=65536, microbatch=
     reserve_gib=440, buffer_gib=4, space_wait_seconds=600, portable=False,
     activation_checkpointing=False, seed=20261205, max_teacher_kl=100.,
     on_policy_every=0, on_policy_start_update=20, on_policy_context=32768,
-    on_policy_caps=dict(off=8192, low=16384, high=16384))
+    on_policy_caps=dict(off=8192, low=16384, high=16384),
+    block_init_steps_4bit=32, block_init_steps_2bit=32, block_init_lr=1e-4)
 
 
 def digest(value):
@@ -74,8 +76,10 @@ def configuration(path):
         if type(config[key]) is not bool: raise ValueError('invalid '+key)
     if type(config['seed']) is not int or not 0 <= config['seed'] < 2**32-2:
         raise ValueError('invalid seed')
-    for key in ('on_policy_every', 'on_policy_start_update'):
+    for key in ('on_policy_every', 'on_policy_start_update', 'block_init_steps_4bit', 'block_init_steps_2bit'):
         if type(config[key]) is not int or config[key] < 0: raise ValueError('invalid '+key)
+    if not math.isfinite(config['block_init_lr']) or config['block_init_lr'] <= 0:
+        raise ValueError('invalid block_init_lr')
     if (type(config['on_policy_context']) is not int or not 1 <= config['on_policy_context'] <= 32768
             or set(config['on_policy_caps']) != {'off', 'low', 'high'}
             or any(type(v) is not int or v < 1 for v in config['on_policy_caps'].values())):
@@ -96,16 +100,26 @@ def configuration(path):
     if any(architecture.get(k) != v for k, v in selected.items()):
         raise ValueError('QAD requires the selected 28-layer, 65K Spark geometry')
     semantics = dict(sliding_window=512, hidden_act='gelu', gate_attn_act_mode='sigmoid',
-        headwise_attn_output_gate=True, tie_word_embeddings=True,
+        headwise_attn_output_gate=True,
         layer_types=['full_attention' if (i+1) % 4 == 0 else 'sliding_attention' for i in range(28)])
     if any(k in architecture and architecture[k] != v for k, v in semantics.items()):
         raise ValueError('dense source semantics differ from selected Spark attention/gating')
+    if architecture.get('tie_word_embeddings') not in (True, False):
+        raise ValueError('QAD requires an explicit tied or untied output-head contract')
     if Path(config['train']['receipts']).resolve() == Path(config['validation']['receipts']).resolve():
         raise ValueError('separate validation receipts required')
     if file_sha(config['tokenizer']) != config['tokenizer_sha256']:
         raise ValueError('tokenizer hash differs')
     if Path(config['output']).resolve().is_relative_to(Path(__file__).resolve().parents[1]):
         raise ValueError('QAD run artifacts must stay outside Git')
+    if 'ptq_init' in config:
+        spec = config['ptq_init']
+        if (not isinstance(spec, dict) or set(spec) != {'path', 'sha256'}
+                or not isinstance(spec['path'], str) or not isinstance(spec['sha256'], str)
+                or file_sha(spec['path']) != spec['sha256']):
+            raise ValueError('ptq_init requires an exact path and sha256')
+        if Path(spec['path']).resolve().is_relative_to(Path(__file__).resolve().parents[1]):
+            raise ValueError('PTQ initialization must stay outside Git')
     config['deadline_epoch'] = deadline.timestamp()
     return config
 
@@ -113,12 +127,14 @@ def configuration(path):
 def source_identity():
     root = Path(__file__).resolve().parents[1]
     names = ['spark_cpt/qad_train.py', 'spark_cpt/qad_int2.py', 'spark_cpt/qad_data.py',
+             'spark_cpt/qad_g2ptq.py', 'spark_cpt/qad_ptq.py', 'spark_cpt/qad_text_ptq.py',
              'spark_cpt/qad_validation.py',
              'spark_cpt/qad_convert.py',
              'spark_cpt/qad_export.py', 'spark_cpt/train.py',
              'spark_cpt/data.py', 'spark_cpt/opd_checkpoint.py', 'spark_cpt/qat.py',
              'spark_cpt/qad_native.py', 'spark_cpt/qad_onpolicy.py', 'spark_cpt/rollout.py',
              'spark_cpt/_vendor/paretoq/utils_quant.py', 'spark_cpt/_vendor/trl_gkd.py',
+             'spark_cpt/_vendor/G2PTQ-LICENSE',
              'specialist_rl/checkpoint_io.py', 'terminus/model.py', 'terminus/spark.py',
              'terminus/document_attention.py', 'terminus/pointwise.py',
              'terminus/pointwise_kernels.py', 'terminus/pointwise_kernels_v2.py',
@@ -135,6 +151,22 @@ def dense_identity(path):
                  'configuration_spark.py', 'modeling_spark.py'):
         if (root/name).is_file(): files.append(root/name)
     return {str(p.relative_to(root)): file_sha(p) for p in files}
+
+
+def initialize_ptq(model, spec, teacher_files, data_identity, tokenizer_sha256):
+    from spark_cpt.qad_ptq import load_state
+    payload = load_state(spec['path'], spec['sha256'])
+    source = payload['contract']
+    if (source.get('schema') != 'spark_int2_ptq_contract_v1'
+            or source.get('method') not in ('g2ptq', 'weight_mse')
+            or source.get('teacher') != teacher_files
+            or source.get('data_identity') != data_identity
+            or source.get('tokenizer_sha256') != tokenizer_sha256
+            or source.get('sources') != source_identity()):
+        raise ValueError('PTQ teacher/data/tokenizer/source contract differs from QAD recovery')
+    model.load_state_dict(payload['model'], strict=True)
+    return dict(kind='precomputed_ptq', method=source['method'], state_sha256=spec['sha256'],
+                g2ptq=source.get('g2ptq'), initialization=payload.get('initialization'))
 
 
 def lr_scale(tokens, config):
@@ -248,6 +280,9 @@ def main(argv=None):
     if time.time() >= config['deadline_epoch']: raise ValueError('QAD deadline already passed')
     device = torch.device('cuda', int(os.environ.get('LOCAL_RANK', 0)))
     torch.cuda.set_device(device)
+    device_name=torch.cuda.get_device_name(device).upper()
+    if not torch.version.hip or 'MI300X' not in device_name:
+        raise ValueError('QAD requires ROCm MI300X GPUs; H100 and other GPUs are prohibited')
     world = int(os.environ.get('WORLD_SIZE', 1)); rank = int(os.environ.get('RANK', 0))
     if world != 2: raise ValueError('this campaign requires exactly two GPU ranks')
     import torch.distributed as dist
@@ -322,6 +357,24 @@ def main(argv=None):
     if dense_identity(config['init']) != dense_files:
         raise ValueError('dense checkpoint changed while loading teacher/student')
     quantization = apply_int2(model)
+    quantization['output_head'] = 'untied' if model.lm_head is not None else 'tied'
+    quantization['objective'] = 'generalized_jsd'
+    quantization['jsd_beta'] = DIVERGENCE_BETA
+    if config.get('ptq_init'):
+        quantization['block_init'] = initialize_ptq(model, config['ptq_init'], dense_files,
+            data.identity, config['tokenizer_sha256'])
+        if rank == 0 and not args.resume:
+            print(json.dumps(dict(event='block_init', kind='precomputed_ptq',
+                                  method=quantization['block_init']['method'])), flush=True)
+    else:
+        quantization['block_init'] = dict(kind='progressive_weight_mse_then_native_q2k',
+            steps_4bit=config['block_init_steps_4bit'], steps_2bit=config['block_init_steps_2bit'],
+            lr=config['block_init_lr'])
+        if not args.resume:
+            init_report = progressive_reconstruct(model, steps_4bit=config['block_init_steps_4bit'],
+                steps_2bit=config['block_init_steps_2bit'], lr=config['block_init_lr'])
+            if rank == 0:
+                print(json.dumps(dict(event='block_init', **init_report)), flush=True)
     opt = optimizer(model, config['lr'], config['range_lr_multiplier'])
     contract = dict(schema='spark_int2_qad_contract_v1', config=config, teacher=dense_files,
         cursor_unit='global_microsteps',
@@ -372,8 +425,8 @@ def main(argv=None):
                 for group in np.unique(batch['groups']):
                     if group<0:continue
                     selected=mask & groups.eq(int(group))
-                    total[group,0] += forward_kl_sum(hs, ht, model.tok_embeddings.weight,
-                        teacher.tok_embeddings.weight, selected, config['head_chunk']).detach().double()
+                    total[group,0] += forward_kl_sum(hs, ht, model.output_weight,
+                        teacher.output_weight, selected, config['head_chunk']).detach().double()
                     total[group,1] += selected.sum()
         dist.all_reduce(total)
         values=total.cpu().numpy()
@@ -435,8 +488,8 @@ def main(argv=None):
             with sync, torch.autocast('cuda', dtype=torch.bfloat16):
                 with torch.no_grad(): ht = teacher_hidden(x, layout)
                 hs = network(x, layout)
-                kl = forward_kl_sum(hs, ht, model.tok_embeddings.weight,
-                    teacher.tok_embeddings.weight, mask, config['head_chunk'])
+                kl = forward_kl_sum(hs, ht, model.output_weight,
+                    teacher.output_weight, mask, config['head_chunk'])
                 loss = kl*(world/targets)
                 loss.backward(); total_kl += kl.detach().double()
         dist.all_reduce(total_kl)
