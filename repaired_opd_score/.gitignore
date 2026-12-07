@@ -4,3 +4,5 @@ __pycache__/
 deployments.json
 summary.json
 phase2-schedule.log
+persist.log
+persist-manifest.json
