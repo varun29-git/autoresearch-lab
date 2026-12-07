@@ -72,8 +72,8 @@ What the published context supports:
 
 Matched-harness reruns are required before any of these become claims. The
 machine-readable spec is `external/rerun_specs.json`; `external/plan_rerun.py`
-validates it and prints dry-run commands. Of 77 model-task runs, 20 are ready on
-one A10G, 16 need vLLM architecture verification, 15 need a BFCL or
+validates it and prints dry-run commands. Of 77 model-task runs, 16 are ready on
+one A10G, 20 need vLLM architecture verification, 15 need a BFCL or
 completion-style adapter, 3 need INT4, 9 need 4x A10G, and 14 are blocked on
 gated HF repos. Sarvam-M and IndicGemma have no published benchmark table, so
 they appear only in the rerun spec. No GPU has been launched for that plan; the

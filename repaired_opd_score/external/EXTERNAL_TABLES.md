@@ -88,7 +88,7 @@ template flags are recorded in `tokenizer_probe.json`.
 
 | Priority | Model | Params | Fit | vLLM | Template | Readiness | Tasks |
 |---:|---|---|---|---|---|---|---|
-| 1 | qwen3.5-2b | 2.27B | single_a10g_bf16 | needs_language_model_only | thinking | ready | math500, gsm8k, ifeval, ifbench, bfcl_v3 |
+| 1 | qwen3.5-2b | 2.27B | single_a10g_bf16 | needs_language_model_only | thinking | needs-verification | math500, gsm8k, ifeval, ifbench, bfcl_v3 |
 | 2 | gemma-4-e2b-it | ~2.3B effective / 5.1B total | single_a10g_bf16 | verify_multimodal | thinking | needs-verification | math500, gsm8k, ifeval, ifbench, bfcl_v3 |
 | 3 | ministral-3-3b-instruct-2512 | 3B | single_a10g_bf16 | verify_multimodal | plain | needs-verification | math500, gsm8k, ifeval, ifbench, bfcl_v3 |
 | 4 | lfm3-1.7b | 1.73B | single_a10g_bf16 | verify_custom | thinking | needs-verification | math500, gsm8k, ifeval, ifbench, bfcl_v3 |
@@ -112,8 +112,8 @@ Expanded runs: 77 across 19 models.
 
 | Readiness | Runs | Meaning |
 |---|---:|---|
-| ready | 20 | Fits one A10G in BF16 and needs no adapter. |
-| needs-verification | 16 | Verify vLLM 0.32.0 support for the architecture first. |
+| ready | 16 | Fits one A10G in BF16 and needs no adapter. |
+| needs-verification | 20 | Verify vLLM 0.32.0 support for the architecture first. |
 | needs-adapter | 15 | BFCL tool-call format or completion-style Indic prompt needs an adapter. |
 | needs-quantization | 3 | BF16 is too large for 24GB; use INT4. |
 | needs-multi-gpu | 9 | Needs 4x A10G (g5.12xlarge) or INT4. |

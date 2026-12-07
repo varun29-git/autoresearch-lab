@@ -82,7 +82,7 @@ def readiness(model: dict) -> str:
         return "needs-multi-gpu"
     if model["fit"] == "single_a10g_int4":
         return "needs-quantization"
-    if model["vllm"].startswith("verify"):
+    if model["vllm"] != "supported":
         return "needs-verification"
     return "ready"
 
