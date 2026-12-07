@@ -39,17 +39,37 @@ def settings(root):
 
 def stage(root,config):
     from spark_cpt.qad_access import SignedS3
+    # A completed materialization plus its teacher binding is immutable. Reuse
+    # it on restart instead of re-hashing the full 24 GB pack.
+    materialization=root/'data/materialization.json';staged=root/'STAGED.json'
+    if materialization.exists() and staged.exists():
+        report=json.loads(materialization.read_text());state=json.loads(staged.read_text())
+        teacher_sha=config['teacher']['files']['model.safetensors']['sha256']
+        if (report.get('plan_sha256')==config['data_plan_sha256']
+                and state.get('data_plan_sha256')==config['data_plan_sha256']
+                and state.get('teacher_model_sha256')==teacher_sha
+                and file_sha(root/'teacher/model.safetensors')==teacher_sha):
+            return report
     access=root/'private/read-access.json.gz';reader=SignedS3(access)
     report=materialize(config['dataset'],root/'data',access_capsule=access,workers=8,
-                       reserve_gib=config.get('reserve_gib',440))
+                       reserve_gib=float(os.environ.get('QAD_STAGE_RESERVE_GIB',config.get('reserve_gib',440))))
     if report['plan_sha256']!=config['data_plan_sha256']:raise ValueError('dataset release differs from the prepared campaign')
     for category in ('teacher','development_validation','native_template','benchmark'):
+        if config[category].get('local_only'):
+            for relative,spec in config[category]['files'].items():
+                target=root/config[category]['directory']/relative
+                if file_sha(target)!=spec['sha256']:raise ValueError('local prepared artifact checksum differs: '+relative)
+            continue
         for relative,spec in config[category]['files'].items():
+            if spec.get('local_only'):
+                if file_sha(root/config[category]['directory']/relative)!=spec['sha256']:
+                    raise ValueError('local prepared artifact checksum differs: '+relative)
+                continue
             parts=Path(relative).parts
             if Path(relative).is_absolute() or '..' in parts:raise ValueError('unsafe prepared artifact name')
             bucket,key=spec['uri'][5:].split('/',1)
             download(reader,bucket,key,spec,root/config[category]['directory']/relative)
-    if report['assets']['tokenizer'] and file_sha(root/'teacher/tokenizer.json')!=report['tokenizer_sha256']:
+    if report['assets']['tokenizer'] and file_sha(root/'teacher/tokenizer.packed.json')!=report['tokenizer_sha256']:
         raise ValueError('teacher and packed data tokenizers differ')
     write(root/'STAGED.json',dict(staged=True,data_plan_sha256=report['plan_sha256'],
         teacher_model_sha256=config['teacher']['files']['model.safetensors']['sha256'],
@@ -62,9 +82,12 @@ def hardware():
     if not torch.cuda.is_available() or torch.cuda.device_count()!=2:raise ValueError('exactly two allocated GPUs required')
     devices=[]
     for i in range(2):
+        name=torch.cuda.get_device_name(i)
+        if not torch.version.hip or 'MI300X' not in name.upper():
+            raise ValueError('this campaign requires exactly two ROCm MI300X GPUs; H100 and other GPUs are prohibited')
         free,total=torch.cuda.mem_get_info(i)
         if total<70*(1<<30) or free/total<.85:raise ValueError('GPU capacity is insufficient or the allocation is already busy')
-        devices.append(dict(name=torch.cuda.get_device_name(i),gib=total/(1<<30)))
+        devices.append(dict(name=name,gib=total/(1<<30)))
     if torch.version.hip:
         from aiter.ops.mha import flash_attn_varlen_func
         return dict(backend='aiter',portable=False,activation_checkpointing=min(d['gib'] for d in devices)<160,
@@ -86,7 +109,9 @@ def require_repaired_teacher(root,config):
     if (proof.get('schema')!='spark_teacher_repair_admission_v1' or proof.get('passed') is not True
             or proof.get('ordinary_decoding') is not True or proof.get('forced_close_used') is not False
             or proof.get('teacher_model_sha256')!=config['teacher']['files']['model.safetensors']['sha256']
-            or proof.get('tokenizer_sha256')!=config['teacher']['files']['tokenizer.json']['sha256']
+            or proof.get('tokenizer_sha256')!=config.get('packed_tokenizer_sha256',config['teacher']['files']['tokenizer.json']['sha256'])
+            or (proof.get('exported_tokenizer_sha256') is not None
+                and proof.get('exported_tokenizer_sha256')!=config['teacher']['files']['tokenizer.json']['sha256'])
             or proof.get('heldout_regression_checks_passed') is not True):
         raise ValueError('selected QAD teacher has not passed natural-termination and retention admission')
     return proof
@@ -142,7 +167,7 @@ def start(root):
     runtime=hardware();write(root/'runtime.json',runtime);report=stage(root,config)
     active=root/'active-config.json'
     if not active.exists():
-        train=dict(config['training'],init=str(root/'teacher'),tokenizer=str(root/'teacher/tokenizer.json'),
+        train=dict(config['training'],init=str(root/'teacher'),tokenizer=str(root/'teacher/tokenizer.packed.json'),
             tokenizer_sha256=report['tokenizer_sha256'],train=report['train'],validation=dict(report['validation']),
             output=str(out),deadline=(datetime.now(timezone.utc)+timedelta(hours=config.get('training_hours',88))).isoformat(),
             source_to_bucket=dict(report['source_to_bucket']),bucket_shares=report['bucket_shares'],

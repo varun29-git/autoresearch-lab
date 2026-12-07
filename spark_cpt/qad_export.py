@@ -18,15 +18,18 @@ import torch
 
 from spark_cpt.data import file_sha
 from spark_cpt.qad_int2 import FORMAT, pack_q2k, reconstruction, upstream_identity
-from spark_cpt.qad_native import pinned_gguf, validate_template, validate_state
+from spark_cpt.qad_native import (pinned_gguf, validate_template, validate_state,
+                                  state_shapes, validate_template_receipt)
 from spark_cpt.qad_train import atomic_json, digest
 from specialist_rl.checkpoint_io import checkpoint_lock
 
 
-def tensor_specs(layers=28, ffn=6656):
-    """Native names and trainer slices; tied output is stored only once."""
+def tensor_specs(layers=28, ffn=6656, *, untied_head=False):
+    """Native names and trainer slices; a tied head appears only once."""
     result = {'token_embd.weight': ('tok_embeddings.weight', None),
               'output_norm.weight': ('norm.weight', None)}
+    if untied_head:
+        result['output.weight'] = ('lm_head.weight', None)
     for i in range(layers):
         target, source = f'blk.{i}', f'layers.{i}'
         for native, trainer in [('attn_norm', 'attn_norm'), ('ffn_norm', 'ffn_norm'),
@@ -108,7 +111,6 @@ def export(checkpoint, template, template_sha256, llama_cpp, output, reserve_gib
     if template_receipt.get('template_sha256') != template_sha256:
         raise ValueError('build the template with spark_cpt.qad_native first')
     gguf, source = pinned_gguf(llama_cpp)
-    validate_template(gguf.GGUFReader(str(template)))
     payload = torch.load(str(checkpoint), map_location='cpu', mmap=True, weights_only=False)
     contract = payload['contract']; identity = digest(contract)
     if (payload.get('schema') != 'spark_int2_qad_exact_v1' or identity != payload['contract_sha256']
@@ -124,9 +126,14 @@ def export(checkpoint, template, template_sha256, llama_cpp, output, reserve_gib
     algorithm = 'spark_cpt/qad_int2.py'
     if contract['sources'][algorithm] != file_sha(Path(__file__).with_name('qad_int2.py')):
         raise ValueError('checkpoint quantizer source differs from the exporter')
-    state = payload['model']; specs = tensor_specs()
+    state = payload['model']; untied = 'lm_head.weight' in state
+    validate_template_receipt(template, contract['teacher'], contract['tokenizer_sha256'],
+                              llama_cpp, untied_head=untied)
+    specs = tensor_specs(untied_head=untied)
+    if contract['quantization'].get('output_head', 'tied') != ('untied' if untied else 'tied'):
+        raise ValueError('QAD output-head contract differs from the checkpoint')
     plain = {k: v for k, v in state.items() if not k.endswith('.qad_range')}
-    validate_state(plain)
+    validate_state(plain, state_shapes(untied_head=untied))
     expected_ranges = {name.removesuffix('.weight')+'.qad_range'
         for name, _ in specs.values() if name.endswith(('qkv_proj.weight', 'o_proj.weight',
                                                      'gate_up_proj.weight', 'down_proj.weight'))}

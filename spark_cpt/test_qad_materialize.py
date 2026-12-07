@@ -22,9 +22,11 @@ def test_corrupt_download_never_replaces_an_existing_file(tmp_path):
         def get_object(self,**_): return {'Body':Body(b'wrong')}
     target=tmp_path/'part.uint16'; target.write_bytes(b'previous')
     spec=dict(bytes=5,sha256=hashlib.sha256(b'right').hexdigest())
-    with pytest.raises(ValueError,match='checksum differs'): download(Client(),'owned','key',spec,target)
+    with pytest.raises(ValueError,match='immutable descriptor'): download(Client(),'owned','key',spec,target)
     assert target.read_bytes()==b'previous'
     assert not list(tmp_path.glob('*.download-*'))
+    target.unlink()
+    with pytest.raises(ValueError,match='checksum differs'): download(Client(),'owned','key',spec,target)
 
 
 def test_partial_materializations_cannot_mix_releases(tmp_path):

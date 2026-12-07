@@ -36,8 +36,10 @@ def pinned_gguf(directory):
     return module, dict(commit=LLAMA_COMMIT, files={p: file_sha(root/p) for p in files})
 
 
-def state_shapes(layers=28, dim=2048, ffn=6656, vocab=65536, q=2048, kv=512, heads=8):
+def state_shapes(layers=28, dim=2048, ffn=6656, vocab=65536, q=2048, kv=512, heads=8, untied_head=False):
     shapes = {'tok_embeddings.weight': (vocab, dim), 'norm.weight': (dim,)}
+    if untied_head:
+        shapes['lm_head.weight'] = (vocab, dim)
     for i in range(layers):
         prefix = f'layers.{i}'
         for name, shape in [('attn.qkv_proj', (q+2*kv, dim)), ('attn.g_proj', (heads, dim)),
@@ -52,6 +54,8 @@ def state_shapes(layers=28, dim=2048, ffn=6656, vocab=65536, q=2048, kv=512, hea
 def validate_state(state, shapes=None):
     shapes = state_shapes() if shapes is None else shapes
     if set(state) != set(shapes): raise ValueError('strict Spark trainer inventory differs')
+    if 'lm_head.weight' in state and torch.equal(state['lm_head.weight'], state['tok_embeddings.weight']):
+        raise ValueError('an explicitly untied output head must not alias the embedding')
     for name, shape in shapes.items():
         tensor = state[name]
         if (not isinstance(tensor, torch.Tensor) or tensor.device.type != 'cpu'
@@ -74,11 +78,16 @@ def expected_metadata():
             'rope.freq_base': 5000000., 'rope.freq_base_swa': 10000.}.items()},
         'tokenizer.ggml.model': 'gpt2', 'tokenizer.ggml.bos_token_id': 0,
         'tokenizer.ggml.pre':'spark2_5',
-        'tokenizer.ggml.eos_token_id': 1, 'tokenizer.ggml.padding_token_id': 2}
+        'tokenizer.ggml.eos_token_id': 1, 'tokenizer.ggml.padding_token_id': 2,
+        'tokenizer.ggml.unknown_token_id': 5}
 
 
-def validate_template(reader):
+def validate_template(reader, *, untied_head=None):
     import math
+    from spark_cpt.qad_export import tensor_specs
+    has_untied_output = 'output.weight' in {t.name for t in reader.tensors}
+    if untied_head is not None and has_untied_output is not untied_head:
+        raise ValueError('BF16 template output-head inventory differs')
     for key, expected in expected_metadata().items():
         actual = reader.fields[key].contents() if key in reader.fields else None
         match = (isinstance(actual, (int, float)) and math.isclose(actual, expected, rel_tol=1e-6)
@@ -87,8 +96,7 @@ def validate_template(reader):
     tokens = reader.fields.get('tokenizer.ggml.tokens')
     if tokens is None or len(tokens.contents()) != 65536:
         raise ValueError('BF16 template tokenizer vocabulary differs')
-    from spark_cpt.qad_export import tensor_specs
-    specs, shapes = tensor_specs(), state_shapes()
+    specs, shapes = tensor_specs(untied_head=has_untied_output), state_shapes(untied_head=has_untied_output)
     if set(specs) != {t.name for t in reader.tensors}:
         raise ValueError('BF16 template tensor inventory differs')
     for tensor in reader.tensors:
@@ -97,6 +105,24 @@ def validate_template(reader):
         kind = 'F32' if len(expected) == 1 else 'BF16'
         if tuple(reversed(tensor.shape.tolist())) != expected or tensor.tensor_type.name != kind:
             raise ValueError('BF16 template tensor differs: '+tensor.name)
+
+
+def validate_template_receipt(path, dense_files, tokenizer_sha256, llama_cpp, *, untied_head):
+    """Bind the immutable template to its teacher, packed tokenizer and toolchain."""
+    path=Path(path);receipt=json.loads((path.parent/'template.json').read_text())
+    gguf, source=pinned_gguf(llama_cpp)
+    if (receipt.get('template_sha256')!=file_sha(path)
+            or receipt.get('dense_files')!=dense_files
+            or receipt.get('tokenizer_sha256')!=tokenizer_sha256
+            or receipt.get('packed_tokenizer_sha256')!=tokenizer_sha256
+            or receipt.get('source')!=source
+            or receipt.get('converter_adapter_sha256')!=file_sha(Path(__file__).with_name('qad_convert.py'))
+            or receipt.get('output_head')!=('untied' if untied_head else 'tied')):
+        raise ValueError('template teacher, tokenizer or converter receipt differs')
+    from spark_cpt.qad_native import pinned_gguf as load
+    gguf,_=load(llama_cpp)
+    validate_template(gguf.GGUFReader(str(path)),untied_head=untied_head)
+    return receipt
 
 
 def prepare_template(init, output, llama_cpp, reserve_gib=440):
@@ -109,9 +135,14 @@ def prepare_template(init, output, llama_cpp, reserve_gib=440):
     output = Path(output).resolve(); init = Path(init).resolve()
     if output.is_relative_to(Path(__file__).resolve().parents[1]):
         raise ValueError('template artifacts must stay outside Git')
-    if output.exists(): raise ValueError('immutable template already exists')
+    if output.exists() and any(output.iterdir()): raise ValueError('immutable template already exists')
+    if output.exists(): output.rmdir()
     gguf, source = pinned_gguf(llama_cpp)
-    before, tokenizer = dense_identity(init), file_sha(init/'tokenizer.json')
+    from spark_cpt.qad_convert import packed_tokenizer
+    before = dense_identity(init)
+    packed = packed_tokenizer(init)
+    tokenizer = file_sha(packed)
+    untied = before.get('config.json') is not None and json.loads((init/'config.json').read_text()).get('tie_word_embeddings') is False
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = output.with_name(output.name+'.staging')
     if staging.exists(): raise ValueError('inspect existing template staging first')
@@ -123,12 +154,13 @@ def prepare_template(init, output, llama_cpp, reserve_gib=440):
         command = [sys.executable, '-m','spark_cpt.qad_convert',str(Path(llama_cpp).resolve()),
                    str(init), '--outfile', str(artifact), '--outtype', 'bf16']
         subprocess.run(command, check=True)
-        if dense_identity(init) != before or file_sha(init/'tokenizer.json') != tokenizer:
+        if dense_identity(init) != before or file_sha(packed_tokenizer(init)) != tokenizer:
             raise ValueError('source changed during template conversion')
-        validate_template(gguf.GGUFReader(str(artifact)))
+        validate_template(gguf.GGUFReader(str(artifact)),untied_head=untied)
         with artifact.open('rb') as stream: os.fsync(stream.fileno())
         atomic_json(staging/'template.json', dict(template_sha256=file_sha(artifact),
-            dense_files=before, tokenizer_sha256=tokenizer, llama_commit=source['commit'],
+            dense_files=before, tokenizer_sha256=tokenizer, packed_tokenizer_sha256=tokenizer,
+            output_head='untied' if untied else 'tied', llama_commit=source['commit'],
             converter_adapter_sha256=file_sha(Path(__file__).with_name('qad_convert.py')),
             source=source, converter_argv=command, quality_qualified=False))
         os.rename(staging, output)

@@ -10,6 +10,8 @@ import gzip
 import json
 from pathlib import Path
 
+from spark_cpt.data import file_sha
+
 
 def issue(root,seconds=604800):
     import boto3
@@ -37,7 +39,12 @@ def issue(root,seconds=604800):
             keys.add(key)
             for field in ('payload','index','index_offsets'):keys.add(receipt[field]['uri'][5:].split('/',1)[1])
     for category in ('teacher','development_validation','native_template','benchmark'):
-        for spec in config[category]['files'].values():
+        if config[category].get('local_only'):continue
+        for relative,spec in config[category]['files'].items():
+            if spec.get('local_only'):
+                if file_sha(root/config[category]['directory']/relative)!=spec['sha256']:
+                    raise ValueError('local prepared artifact checksum differs: '+relative)
+                continue
             other,key=spec['uri'][5:].split('/',1)
             if other!=bucket:raise ValueError('prepared artifact belongs to another bucket')
             keys.add(key)

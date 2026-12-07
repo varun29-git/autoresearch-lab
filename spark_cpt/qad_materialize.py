@@ -50,14 +50,23 @@ def location(uri,bucket,prefix,root,split):
 
 def download(s3,bucket,key,spec,target):
     target=Path(target); target.parent.mkdir(parents=True,exist_ok=True)
-    if target.exists() and target.stat().st_size==spec['bytes'] and file_sha(target)==spec['sha256']:
-        return
+    if target.exists():
+        if target.stat().st_size==spec['bytes'] and file_sha(target)==spec['sha256']:
+            return
+        raise ValueError('existing artifact differs from its immutable descriptor: '+str(target))
     temporary=target.with_name(target.name+'.download-'+str(os.getpid()))
     digest=hashlib.sha256(); count=0
     try:
-        response=s3.get_object(Bucket=bucket,Key=key)
+        if temporary.exists():
+            count=temporary.stat().st_size
+            if count>spec['bytes']:temporary.unlink();count=0
+            else:
+                with temporary.open('rb') as source:
+                    while block:=source.read(8<<20):digest.update(block)
+        headers={'Range':f'bytes={count}-'} if count else {}
+        response=s3.get_object(Bucket=bucket,Key=key,**headers)
         try:
-            with temporary.open('wb') as out:
+            with temporary.open('ab') as out:
                 for data in response['Body'].iter_chunks(chunk_size=8<<20):
                     if data: out.write(data); digest.update(data); count+=len(data)
                 out.flush(); os.fsync(out.fileno())

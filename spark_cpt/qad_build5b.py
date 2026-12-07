@@ -241,9 +241,17 @@ class Cell:
         return report
 
     def finish(self):
-        self.selector.finish(); self.flush('train'); self.flush('validation')
-        if sum(r['valid_targets'] for r in self.receipts)!=self.selector.total:
-            raise ValueError('durable cell target total differs from whole-record budget')
+        try: self.selector.finish()
+        except ValueError:
+            if not self.config.get('allow_shortfall'): raise
+        self.flush('train'); self.flush('validation')
+        got=sum(r['valid_targets'] for r in self.receipts)
+        if got!=self.selector.total:
+            if not (self.config.get('allow_shortfall') and got>0 and self.selector.remaining):
+                raise ValueError('durable cell target total differs from whole-record budget')
+            result_short=self.selector.remaining
+            self.selector.total=got; self.selector.remaining=0
+            self.dropped['budget_shortfall_tokens']=result_short
         result=self.progress(); result['complete']=True
         p=self.root/'COMPLETE.json'; p.write_text(json.dumps(result,indent=2)+'\n')
         self.store.publish(p,'cells/'+self.name+'/COMPLETE.json')
@@ -408,7 +416,7 @@ def build(config):
                         for lo,hi in spans:
                             end=next((i for i in range(lo,hi) if ids[i]==call_open),hi)
                             if lo<end: visible.append([lo,end])
-                        row=dict(doc,id=identifier+f'/qad5b/{exposure}',original_id=identifier,
+                        row=dict(doc,id=identifier+f'/{config.get("exposure_tag","qad5b")}/{exposure}',original_id=identifier,
                             family=native_family(identifier),ids=ids,loss_spans=visible,
                             bucket='indic_retention',replay=True,exposure=exposure,loss_kind='native_visible',
                             provenance=dict(old_receipt=entry['key'],original_catalog_replay=True,
@@ -517,8 +525,10 @@ def build(config):
                     exclusions_sha256=config['exclusions_sha256'],sequence_length=config['sequence_length'])
         p=root/'CELL_SET_COMPLETE.json'; p.write_text(json.dumps(report,indent=2)+'\n')
         store.publish(p,'CELL_SET_COMPLETE.json'); return report
-    if total!=sum(shares.values()) or sum(r['selected']['targets'] for r in results if r['bucket']=='indic_retention')*2!=total:
-        raise ValueError('final five-billion target budget or native replay share differs')
+    indic_got=sum(r['selected']['targets'] for r in results if r['bucket']=='indic_retention')
+    if not config.get('allow_shortfall'):
+        if total!=sum(shares.values()) or indic_got!=shares['indic_retention']:
+            raise ValueError('final target budget differs from the configured shares')
     if any(set(r['mode_targets'])!={'off','low','high'} for r in results):
         raise ValueError('a data cell lacks off/low/high coverage; no READY marker published')
     report=dict(schema='spark_qad_first5b_v1',complete=True,scored_targets=total,cells=results,

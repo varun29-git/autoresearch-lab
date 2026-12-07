@@ -140,16 +140,24 @@ def code_evaluate(root,name,mode,rows,results,image):
             answer=visible(results[row['id']]['text'],mode)
             solution=code_solution(answer,row['gold']['entry_point']) if answer is not None else ''
             handle.write(json.dumps(dict(task_id=row['gold']['task_id'],solution=solution))+'\n')
-    os.chmod(folder,0o777);os.chmod(samples,0o644)
+    selected_ids={row['gold']['task_id'] for row in rows}
+    dataset=folder/'dataset.jsonl'
+    with (root/'benchmark'/f'{task}.jsonl').open() as source, dataset.open('w') as target:
+        for line in source:
+            if line.strip() and json.loads(line)['task_id'] in selected_ids:
+                target.write(line)
+    if not dataset.read_text().strip():raise ValueError('empty bounded code dataset')
+    os.chmod(folder,0o777);os.chmod(samples,0o644);os.chmod(dataset,0o644)
     command=['docker','run','--rm','--network=none','--read-only','--cap-drop=ALL',
         '--security-opt=no-new-privileges','--pids-limit=256','--memory=4g','--cpus=4',
         '--user=65534:65534','--tmpfs','/tmp:rw,nosuid,nodev,size=1g',
         '--mount',f'type=bind,src={folder},dst=/work',
         '--mount',f'type=bind,src={root/"benchmark"},dst=/bench,readonly',
         '-e','HOME=/tmp','-e','XDG_CACHE_HOME=/tmp',
-        '-e',f'{"HUMANEVAL" if task=="humaneval" else "MBPP"}_OVERRIDE_PATH=/bench/{task}.jsonl',
+        '-e',f'{"HUMANEVAL" if task=="humaneval" else "MBPP"}_OVERRIDE_PATH=/work/dataset.jsonl',
         '-w','/work',image,'python','-m','evalplus.evaluate','--dataset',task,
         '--samples','/work/samples.jsonl','--parallel','4','--i-just-wanna-run']
+    (folder/'samples_eval_results.json').unlink(missing_ok=True)
     with (folder/'verifier.log').open('w') as log:subprocess.run(command,check=True,stdout=log,stderr=subprocess.STDOUT,timeout=7200)
     scored=json.loads((folder/'samples_eval_results.json').read_text())['eval']
     if set(scored)!={r['gold']['task_id'] for r in rows}:raise ValueError('incomplete isolated code evaluation')
@@ -158,7 +166,7 @@ def code_evaluate(root,name,mode,rows,results,image):
         results[row['id']]['correct']=bool(item['base_status']=='pass' and item['plus_status']=='pass')
 
 
-def native(root,model,name,device,image):
+def native(root,model,name,device,image,caps=None,parallel=8,context=262144):
     from spark_cpt.sft_render import Renderer
     import requests
     root=Path(root).resolve();output=root/'bench-results'/name;output.mkdir(parents=True,exist_ok=True)
@@ -167,7 +175,7 @@ def native(root,model,name,device,image):
     port=18731;server=root/'runtime/llama-build/bin/llama-server'
     log=(output/'server.log').open('a')
     command=[str(server),'-m',str(model),'--host','127.0.0.1','--port',str(port),
-        '--device',device,'-ngl','99','--parallel','8','--ctx-size','262144','--no-context-shift']
+        '--device',device,'-ngl','99','--parallel',str(parallel),'--ctx-size',str(context),'--no-context-shift']
     process=subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
     url=f'http://127.0.0.1:{port}';deadline=time.monotonic()+600
     try:
@@ -184,8 +192,8 @@ def native(root,model,name,device,image):
             prompt=renderer.text(row['messages'],row.get('tools'),row['mode']!='off',True,
                                  effort=row['mode'] if row['mode']!='off' else None)
             ids=renderer.tokenizer.encode(prompt,add_special_tokens=False).ids
-            cap=8192 if row['mode']=='off' else 16384
-            if len(ids)+cap>32768:raise ValueError('benchmark prompt cannot fit its uncropped response budget')
+            cap=(caps or dict(off=8192,low=16384,high=16384))[row['mode']]
+            if len(ids)+cap>context:raise ValueError('benchmark prompt cannot fit its uncropped response budget')
             response=requests.post(url+'/completion',json=dict(prompt=ids,n_predict=cap,temperature=0,
                 seed=20261205,repeat_penalty=1.,return_tokens=True,cache_prompt=False),timeout=(30,1800))
             response.raise_for_status();data=response.json()
@@ -195,7 +203,7 @@ def native(root,model,name,device,image):
             return dict(id=row['id'],text=text,tokens=len(tokens),capped=bool(data.get('stopped_limit')),
                 closed=row['mode']=='off' or '</think>' in text,repetition=repetition(tokens),
                 correct=grade(row,text))
-        with previous.open('a') as target,ThreadPoolExecutor(max_workers=8) as pool:
+        with previous.open('a') as target,ThreadPoolExecutor(max_workers=parallel) as pool:
             for result in pool.map(generate,[row for row in tasks if row['id'] not in results]):
                 target.write(json.dumps(result,ensure_ascii=False)+'\n');target.flush();results[result['id']]=result
     finally:
