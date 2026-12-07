@@ -3,3 +3,4 @@ fetched/
 __pycache__/
 deployments.json
 summary.json
+phase2-schedule.log

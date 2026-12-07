@@ -1,15 +1,15 @@
 """Suite runner executed inside one evaluation VM.
 
-This reuses the repository's existing vLLM scorers unchanged:
+Reuses the repository's existing vLLM scorers unchanged:
 
-* ``spark_cpt.indic_letter_eval`` for Indic MMLU / Indic MMLU-Pro (thinking high).
-* ``spark_cpt.chat_eval`` for GSM8K / Indic GSM8K (thinking high).
-* ``math500_turbo.remote_eval`` for MATH-500 (thinking high, 32K cap).
+* ``spark_cpt.indic_letter_eval`` for Indic MMLU / MMLU-Pro / MILU / ARC / Belebele.
+* ``spark_cpt.chat_eval`` for GSM8K / Indic GSM8K / code / agentic / instruction tasks.
+* ``math500_turbo.remote_eval`` for greedy MATH-500 (32K cap).
+* ``repaired_opd_score.sampled_math`` for sampled MATH-500 loop stress.
 
 ``remote_benchmarks.use_optimized_engine`` injects the measured vLLM engine
-configuration into whichever scorer runs, which is the fast vLLM path.
-
-Nothing here trains, converts or mutates a checkpoint.
+configuration into the chat and MCQ scorers (the fast vLLM path). Nothing here
+trains, converts or mutates a checkpoint.
 """
 from __future__ import annotations
 
@@ -28,13 +28,17 @@ def _engine():
     return use_optimized_engine()
 
 
+def _out() -> Path:
+    out = WORK / "results" / os.environ["EVAL_TAG"]
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
 def run_mmlu():
     from spark_cpt import indic_letter_eval
 
-    langs = os.environ["EVAL_LANGS"]
-    tag = os.environ["EVAL_TAG"]
-    out = WORK / "results" / tag
-    out.mkdir(parents=True, exist_ok=True)
+    out = _out()
+    tasks = os.environ.get("EVAL_MMLU_TASKS", "mmlu_indic,mmlu_pro_indic")
     sys.argv = [
         "indic_letter_eval.py",
         "--model", str(MODEL),
@@ -42,20 +46,18 @@ def run_mmlu():
         "--out", str(out),
         "--thinking",
         "--engine", "vllm",
-        "--only", "mmlu_indic,mmlu_pro_indic",
-        "--langs", langs,
+        "--only", tasks,
+        "--langs", os.environ["EVAL_LANGS"],
         "--name", os.environ["EVAL_MODEL_NAME"],
     ]
     indic_letter_eval.main()
     return out
 
 
-def run_gsm():
+def run_chat():
     from spark_cpt import chat_eval
 
-    tag = os.environ["EVAL_TAG"]
-    out = WORK / "results" / tag
-    out.mkdir(parents=True, exist_ok=True)
+    out = _out()
     sys.argv = [
         "chat_eval.py",
         "--model", str(MODEL),
@@ -83,16 +85,29 @@ def run_math():
     return WORK / "results" / "a10g"
 
 
-SUITES = {"mmlu": run_mmlu, "gsm": run_gsm, "math": run_math}
+def run_math_sample():
+    from sampled_math import run
+
+    return run(_out())
+
+
+SUITES = {
+    "mmlu": run_mmlu,
+    "gsm": run_chat,
+    "chat": run_chat,
+    "math": run_math,
+    "math_sample": run_math_sample,
+}
 
 
 def main():
     suite = os.environ["SUITE"]
     if suite not in SUITES:
         raise SystemExit(f"unknown suite: {suite}")
-    engine = _engine() if suite in ("mmlu", "gsm") else None
+    engine = _engine() if suite in ("mmlu", "gsm", "chat") else None
+    tasks = os.environ.get("EVAL_MMLU_TASKS") or os.environ.get("EVAL_GSM_TASKS")
     print(json.dumps({"suite": suite, "tag": os.environ.get("EVAL_TAG"),
-                      "engine": engine, "thinking": "high"}), flush=True)
+                      "engine": engine, "thinking": "high", "tasks": tasks}), flush=True)
     out = SUITES[suite]()
     done = {
         "suite": suite,
@@ -101,11 +116,10 @@ def main():
         "model_sha256": os.environ.get("EVAL_MODEL_SHA256"),
         "thinking": "high",
         "engine": "vllm",
-        "engine_config": engine or json.loads(
-            (WORK / "engine_config.json").read_text()),
+        "engine_config": engine or json.loads((WORK / "engine_config.json").read_text()),
         "langs": os.environ.get("EVAL_LANGS"),
         "indic_langs": os.environ.get("GSM_INDIC_LANGS"),
-        "tasks": os.environ.get("EVAL_GSM_TASKS"),
+        "tasks": tasks,
         "cap": os.environ.get("EVAL_CONTEXT"),
         "out": str(out),
         "status": "complete",
