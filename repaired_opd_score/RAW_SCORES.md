@@ -37,7 +37,8 @@ All raw scores from the clean natural-completion suite in [`repaired_opd_score/f
 | **Kannada (`kn`)** | 77.39% |
 | **Shard B avg (`mr,gu,kn`)** | 75.74% |
 
-> **Do not compare 75.74% to 84.36%.** The baseline row is ARC-Indic Shard B.
-> The repaired ARC-Indic Shard B is 70.23%, so the baseline is 5.51 points
-> higher on this cell. The 84.36% figure is Indic-ARC-Challenge, a different
-> benchmark. The other baseline Indic cells are still pending.
+> **Baseline Indic is still running.** The 75.74% is ARC-Indic Shard B only.
+> The repaired ARC-Indic Shard B is 70.23%, a provisional 5.51-point regression
+> on that cell. ARC-Indic Shard A, Belebele A/B, and MILU A/B are pending.
+> Do not compare 75.74% to 84.36%: the latter is Indic-ARC-Challenge, a
+> different benchmark.

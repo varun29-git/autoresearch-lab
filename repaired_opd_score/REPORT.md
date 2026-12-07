@@ -71,9 +71,9 @@ For orientation only:
   comparison.
 - **Indic:** our clean 7-language results are MILU 51.84, ARC-Indic 71.30,
   Belebele 75.70, Indic-ARC-Challenge 84.36, Indic-AIME-2026 9.52,
-  Indic-HumanEval 61.50, and Indic-MBPP 50.47 (Shard B only). The baseline has
-  only ARC-Indic Shard B complete: 75.74 vs our 70.23, so the repair regresses
-  on that cell. The other baseline Indic cells are pending.
+  Indic-HumanEval 61.50, and Indic-MBPP 50.47 (Shard B only). The baseline
+  Indic run is still in progress; the only landed cell is ARC-Indic Shard B,
+  75.74 vs our 70.23 (provisional). The other baseline cells are pending.
 
 ### Dhīr (ZenteiQ) comparison
 
@@ -96,9 +96,10 @@ are separate benchmarks and must not be merged in the deck. The BFCL correction
 stands: our clean BFCL is **82.19**, not 88.0–90.5; the higher figures are not
 in the clean artifacts and need a subset label if they are used.
 
-The baseline comparison is mixed. Only ARC-Indic Shard B is complete for the
-baseline: **75.74 vs our 70.23**, so the repair regresses on that cell. The
-other baseline Indic cells are pending. Do not describe the Indic result as a
+The baseline Indic run is still in progress. Only ARC-Indic Shard B has landed:
+**75.74 vs our 70.23**, a provisional 5.51-point regression on that cell. The
+other baseline cells (ARC-Indic Shard A, Belebele A/B, MILU A/B) are pending.
+Do not treat the regression as final, and do not describe the Indic result as a
 clean sweep.
 
 The memory claim also needs care. The released OPD checkpoint is BF16 (3.4 GB).
