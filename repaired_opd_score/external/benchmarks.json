@@ -54,7 +54,32 @@
       "belebele": {
         "pooled": 75.7,
         "protocol": "hi,bn,ta,te,mr,gu,kn; 0-shot generation, greedy, 16K context"
+      },
+      "indic_arc_challenge": {
+        "pooled": 84.36,
+        "protocol": "hi,bn,ta,te,mr,gu,kn; 5-shot generation, greedy, 16K context"
+      },
+      "indic_aime_2026": {
+        "pooled": 9.52,
+        "protocol": "hi,bn,ta,te,mr,gu,kn; 30 problems per language, greedy, 16K context"
+      },
+      "indic_humaneval": {
+        "pooled": 61.5,
+        "protocol": "hi,bn,ta,te,mr,gu,kn; 164 problems per language, greedy, 16K context"
+      },
+      "indic_mbpp": {
+        "pooled": 50.47,
+        "protocol": "mr,gu,kn only; 500 problems per language, greedy, 16K context; Shard A pending"
       }
+    },
+    "baseline_indic": {
+      "arc_indic_shard_b": {
+        "pooled": 75.74,
+        "langs": "mr,gu,kn",
+        "n": 3450,
+        "protocol": "5-shot generation, greedy, 16K context"
+      },
+      "note": "Only ARC-Indic Shard B is complete for the baseline; the other Indic baseline cells are pending."
     },
     "legacy_not_clean": {
       "mmlu_indic_7lang": 54.39,

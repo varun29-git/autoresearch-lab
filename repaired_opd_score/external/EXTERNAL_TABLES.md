@@ -58,6 +58,10 @@ DeepSeek-R1-Distill-1.5B reports AIME 2024 28.9, not AIME 2025. xLAM-2-1B shows 
 | IFEval strict | 79.11 | 70.4 | 70.6 | English strict; harness may differ. |
 | GSM8K | 83.02 | 61.3 | 70.8 | English; shots and CoT not stated. |
 | BFCL v3 | 82.19 (multiple/parallel/irrelevance) | 72.4 (AST) | 76.3 (AST) | Category sets differ; not a matched score. |
+| Indic-ARC-Challenge | 84.36 | — | — | Dhīr does not report this benchmark. |
+| Indic-AIME-2026 | 9.52 | — | — | 30 problems per language; Dhīr does not report. |
+| Indic-HumanEval | 61.5 | — | — | 164 problems per language; Dhīr reports combined HumanEval+MBPP instead. |
+| Indic-MBPP | 50.47 (Shard B only) | — | — | Shard A pending; Dhīr reports combined HumanEval+MBPP instead. |
 | MATH-500 | 58.4 | — | — | Dhīr does not report MATH-500. |
 | HumanEval + MBPP | — | 45.1 | 56.5 | Not in our clean suite. |
 

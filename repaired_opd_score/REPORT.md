@@ -69,10 +69,11 @@ For orientation only:
 - **BFCL:** our 82.19 is BFCL v3 multiple/parallel/irrelevance, not BFCL v4
   overall. It is not comparable to the published v4 numbers and is not used as a
   comparison.
-- **Indic:** our MILU 51.84 and ARC-Indic 71.30 are below the larger published
-  upper bounds (Sarvam-30B MILU 76.8, Gnani 78.74, Param2 ARC-Indic 90.1). Our
-  GSM8K and IFEval are above the published Param2, Krutrim-2, and BharatGPT-3B
-  values. No vendor in this set publishes Belebele.
+- **Indic:** our clean 7-language results are MILU 51.84, ARC-Indic 71.30,
+  Belebele 75.70, Indic-ARC-Challenge 84.36, Indic-AIME-2026 9.52,
+  Indic-HumanEval 61.50, and Indic-MBPP 50.47 (Shard B only). The baseline has
+  only ARC-Indic Shard B complete: 75.74 vs our 70.23, so the repair regresses
+  on that cell. The other baseline Indic cells are pending.
 
 ### Dhīr (ZenteiQ) comparison
 
@@ -82,16 +83,23 @@ Belebele 60.1 (5B) / 53.6 (2B), IFEval strict 70.6 / 70.4, GSM8K 70.8 / 61.3,
 and BFCL v3 AST 76.3 / 72.4.
 
 Our clean numbers are MILU 51.84, Belebele 75.70, IFEval strict 79.11, GSM8K
-83.02, and BFCL v3 multiple/parallel/irrelevance 82.19. On every one of those
-benchmarks our clean number is higher, but the protocols are not matched: our
-MILU is 7-language 5-shot generation, our Belebele is 7-language 0-shot, and
-our BFCL category set differs from Dhīr's AST checker. These are encouraging,
-not settled wins.
+83.02, BFCL v3 multiple/parallel/irrelevance 82.19, Indic-ARC-Challenge 84.36,
+Indic-AIME-2026 9.52, Indic-HumanEval 61.50, and Indic-MBPP 50.47 (Shard B
+only). On every benchmark both sides report, our clean number is higher, but
+the protocols are not matched: our MILU is 7-language 5-shot generation, our
+Belebele is 7-language 0-shot, and our BFCL category set differs from Dhīr's
+AST checker. These are encouraging, not settled wins.
 
-Two corrections to the deck numbers: our clean ARC-Indic is **71.30**, not
-84.36, and our clean BFCL is **82.19**, not 88.0–90.5. The higher figures are
-not in the clean artifacts; if they come from a subset or a legacy run, they
-must be labeled as such.
+Correction to my earlier note: **84.36 is real**, but it is
+**Indic-ARC-Challenge**, not ARC-Indic. Our clean ARC-Indic is 71.30. The two
+are separate benchmarks and must not be merged in the deck. The BFCL correction
+stands: our clean BFCL is **82.19**, not 88.0–90.5; the higher figures are not
+in the clean artifacts and need a subset label if they are used.
+
+The baseline comparison is mixed. Only ARC-Indic Shard B is complete for the
+baseline: **75.74 vs our 70.23**, so the repair regresses on that cell. The
+other baseline Indic cells are pending. Do not describe the Indic result as a
+clean sweep.
 
 The memory claim also needs care. The released OPD checkpoint is BF16 (3.4 GB).
 The "under 400 MB via 1.58-bit ternary weights" figure belongs to the planned
