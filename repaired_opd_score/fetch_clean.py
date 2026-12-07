@@ -63,17 +63,24 @@ def main() -> None:
         target.write_bytes(blob)
         if name == "results.tar.gz" and target.stat().st_size:
             extracted = target.parent / "results"
-            if extracted.exists():
-                shutil.rmtree(extracted)
+            staging = target.parent / "results.extracting"
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+            staging.mkdir(parents=True, exist_ok=True)
             try:
                 with tarfile.open(target) as archive:
                     for member in archive.getmembers():
-                        resolved = (target.parent / member.name).resolve()
-                        if target.parent.resolve() not in resolved.parents:
+                        resolved = (staging / member.name).resolve()
+                        if staging.resolve() not in resolved.parents:
                             raise tarfile.TarError(f"unsafe path: {member.name}")
-                    archive.extractall(target.parent)
-            except tarfile.TarError as error:
+                    archive.extractall(staging)
+                if extracted.exists():
+                    shutil.rmtree(extracted, ignore_errors=True)
+                staging.replace(extracted)
+            except (tarfile.TarError, FileNotFoundError) as error:
                 print(f"{tag}: not extractable ({error})")
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
     print(f"downloaded clean artifacts into {args.out}")
 
 
