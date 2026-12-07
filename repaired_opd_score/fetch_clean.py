@@ -48,6 +48,10 @@ def main() -> None:
             continue
         target = args.out / tag / name
         target.parent.mkdir(parents=True, exist_ok=True)
+        if name == "final.json" and target.exists():
+            # The archive already contains a validated final; do not replace it
+            # with a partially downloaded object during a later fetch.
+            continue
         blob = None
         for attempt in range(5):
             try:
