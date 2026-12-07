@@ -102,13 +102,13 @@ To align the model with downstream applications, we employ supervised fine-tunin
 
 We evaluate the model on language modeling, multilingual mathematical reasoning, general reasoning, instruction following, code generation, knowledge, and tool use. In non-thinking evaluation, \model{} achieves a seven-language macro accuracy of 66.23\% on GSM8K-Indic, compared with 32.23\% for the donor's post-trained checkpoint. In high-thinking evaluation, it achieves 83.02\% on GSM8K and 58.40\% on MATH-500. We additionally report natural completion and stop-gated correctness to distinguish correct answers from responses that terminate successfully. The results show substantial measured gains in multilingual arithmetic and structured response behavior, but also reveal remaining limitations in knowledge-intensive tasks, extended reasoning, and end-to-end agent execution. Evaluation on target devices and at longer context lengths remains necessary before claims of deployment readiness can be established.
 
-In the following sections, we describe the model architecture and vocabulary, provide details of the FP8 training framework and continual pre-training process, present the post-training recipe and experimental results, and conclude by summarizing the key findings and directions for future research.
+In the following sections, we describe the base checkpoint and vocabulary transformation, provide details of the FP8 training framework and continual pre-training process, present the post-training recipe and experimental results, and conclude by summarizing the key findings and directions for future research.
 
-\section{Model Architecture and Vocabulary}
+\section{Base Checkpoint and Vocabulary Transformation}
 
-\subsection{Decoder Architecture}
+\subsection{Base Checkpoint}
 
-\model{} uses a dense decoder-only transformer with 28 residual blocks. The architecture combines grouped-query attention, a per-head sigmoid output gate, and a GELU-gated feed-forward network. Sliding-window attention is interleaved with full attention in a three-local/one-global pattern. Full-attention layers apply rotary embeddings to one quarter of each head, whereas sliding-window layers rotate the complete head \cite{spark,gqa,rope,rmsnorm}.
+We initialize \model{} from \donor{}, a dense decoder-only transformer \cite{spark}. The base checkpoint provides the language-modeling backbone, while vocabulary transformation and continual pre-training adapt its representation for multilingual use. The architecture combines grouped-query attention, a per-head sigmoid output gate, and a GELU-gated feed-forward network. Sliding-window attention is interleaved with full attention in a three-local/one-global pattern. Full-attention layers apply rotary embeddings to one quarter of each head, whereas sliding-window layers rotate the complete head \cite{gqa,rope,rmsnorm}.
 
 \begin{table}[htbp]
 \centering
@@ -135,7 +135,7 @@ Control tokens & BOS 0, EOS/EOD 1, pad 2 \\
 
 The tied embedding contains 134,217,728 parameters, compared with 268,435,456 in the donor. The remaining tensors contain 1,439,221,760 parameters, giving 1,573,439,488 parameters in total. Embedding tying keeps the parameter count fixed between the input vocabulary and output classifier.
 
-\subsection{Vocabulary Transplantation}
+\subsection{Vocabulary Transformation}
 
 The model uses a single 65,536-piece byte-level BPE. It retains 44,224 high-utility donor pieces and introduces 21,312 pieces for Indic representation and required script characters. Special IDs 0--13 and all 113 donor added tokens are preserved. Retained pieces keep their relative order, and merge ancestors are closed so that the pruned vocabulary remains realizable \cite{spark,bpe}.
 
