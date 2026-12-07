@@ -57,6 +57,13 @@ def specs() -> list[dict]:
                  "CLEAN_TEMPERATURE": "1", "CLEAN_TOP_P": "0.95", "CLEAN_SEED": "1234"},
         ))
     for model in ("release", "baseline"):
+        out.append(dict(
+            tag=f"ab-bfcl-{model}", suite="clean_bfcl", model=model,
+            cap=L.CONTEXT_SHORT,
+            env={"BFCL_CATEGORIES": "multiple,parallel,irrelevance",
+                 "CLEAN_CAP": str(L.CONTEXT_SHORT)},
+        ))
+    for model in ("release", "baseline"):
         for task in ("milu", "arc_indic", "belebele_indic"):
             out.append(dict(
                 tag=f"ab-{task}-{model}-a", suite="clean_indic", model=model,

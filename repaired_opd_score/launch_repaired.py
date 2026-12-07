@@ -149,6 +149,10 @@ CODE_FILES = (
     ("repaired_opd_score/run_clean.py", "run_clean.py"),
     ("repaired_opd_score/clean_indic.py", "clean_indic.py"),
     ("repaired_opd_score/run_clean_indic.py", "run_clean_indic.py"),
+    ("repaired_opd_score/official_bfcl.py", "official_bfcl.py"),
+    ("repaired_opd_score/clean_bfcl.py", "clean_bfcl.py"),
+    ("repaired_opd_score/run_clean_bfcl.py", "run_clean_bfcl.py"),
+    ("repaired_opd_score/vendor/bfcl_ast_checker.py", "vendor/bfcl_ast_checker.py"),
     ("spark_cpt/chat_eval.py", "spark_cpt/chat_eval.py"),
     ("spark_cpt/indic_letter_eval.py", "spark_cpt/indic_letter_eval.py"),
     ("spark_cpt/i5_recheck.py", "spark_cpt/i5_recheck.py"),
@@ -297,7 +301,7 @@ def render_runner(s3, s3src, spec, code_key, plugin_key, token_key):
         "__CONFIG_CHECKS__": "",
         "__EVAL_ENV__": "\n".join(environment),
     }
-    if spec["suite"] in ("math", "math_sample", "bfcl_extra", "clean", "clean_indic"):
+    if spec["suite"] in ("math", "math_sample", "bfcl_extra", "clean", "clean_indic", "clean_bfcl"):
         decision = src_url(s3, "get_object", f"{OUT_PREFIX}/math-decision.txt")
         environment.extend([
             f"export DECISION_GET_URL={shlex.quote(decision)}",

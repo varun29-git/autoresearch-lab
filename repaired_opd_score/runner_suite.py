@@ -117,6 +117,13 @@ def run_clean_indic():
     return _out()
 
 
+def run_clean_bfcl():
+    import run_clean_bfcl as dispatcher
+
+    dispatcher.main()
+    return _out()
+
+
 SUITES = {
     "mmlu": run_mmlu,
     "gsm": run_chat,
@@ -127,13 +134,14 @@ SUITES = {
     "bfcl_extra": run_bfcl_extra,
     "clean": run_clean,
     "clean_indic": run_clean_indic,
+    "clean_bfcl": run_clean_bfcl,
 }
 
 
 def _validate(suite: str, out: Path) -> None:
     """Reject empty or partial suites before writing any completion receipt."""
     required = []
-    if suite in ("math_sample", "ifbench_diag", "bfcl_extra", "clean", "clean_indic"):
+    if suite in ("math_sample", "ifbench_diag", "bfcl_extra", "clean", "clean_indic", "clean_bfcl"):
         required = ["final.json"]
         if suite == "clean":
             data = json.loads((out / "final.json").read_text())
@@ -174,7 +182,7 @@ def main():
     suite = os.environ["SUITE"]
     if suite not in SUITES:
         raise SystemExit(f"unknown suite: {suite}")
-    engine = _engine() if suite in ("mmlu", "gsm", "chat", "bfcl_extra", "clean_indic") else None
+    engine = _engine() if suite in ("mmlu", "gsm", "chat", "bfcl_extra", "clean_indic", "clean_bfcl") else None
     tasks = os.environ.get("EVAL_MMLU_TASKS") or os.environ.get("EVAL_GSM_TASKS")
     print(json.dumps({"suite": suite, "tag": os.environ.get("EVAL_TAG"),
                       "engine": engine, "thinking": "high", "tasks": tasks}), flush=True)
