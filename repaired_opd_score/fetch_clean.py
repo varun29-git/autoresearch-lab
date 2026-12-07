@@ -5,6 +5,9 @@ import argparse
 from pathlib import Path
 import shutil
 import tarfile
+import time
+
+import botocore.exceptions
 
 import boto3
 
@@ -44,7 +47,20 @@ def main() -> None:
             continue
         target = args.out / tag / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(client.get_object(Bucket=BUCKET, Key=key)["Body"].read())
+        blob = None
+        for attempt in range(5):
+            try:
+                blob = client.get_object(Bucket=BUCKET, Key=key)["Body"].read()
+                break
+            except (botocore.exceptions.ResponseStreamingError,
+                    botocore.exceptions.ConnectionClosedError) as error:
+                if attempt == 4:
+                    print(f"download failed after retries: {key}: {error}")
+                    continue
+                time.sleep(2 ** attempt)
+        if blob is None:
+            continue
+        target.write_bytes(blob)
         if name == "results.tar.gz" and target.stat().st_size:
             extracted = target.parent / "results"
             if extracted.exists():
