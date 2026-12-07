@@ -20,7 +20,7 @@ BUCKET = "sias-indic-pipeline"
 PREFIX = "scratch/repaired-opd-antidoom-20261207"
 TAGS = (
     "mmlu-a", "mmlu-b", "gsm-en", "gsm-indic-a", "gsm-indic-b", "math500-32k",
-    "ifbench-diag", "code-a", "reasoning-a", "reasoning-b", "math-sample", "baseline-core",
+    "ifbench-diag", "ifbench-16k", "code-a", "reasoning-a", "reasoning-b", "math-sample", "baseline-core",
     "indic-nlu-a", "indic-nlu-b", "belebele-a", "belebele-b",
     "baseline-mmlu", "baseline-math",
 )

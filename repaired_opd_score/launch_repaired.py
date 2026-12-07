@@ -95,7 +95,9 @@ def specifications():
         dict(tag="math500-32k", suite="math", cap=CONTEXT_MATH),
         # ---- phase 2: math, agentic, Indic, retention, repair A/B -----------
         dict(tag="ifbench-diag", suite="ifbench_diag", cap=CONTEXT_SHORT,
-             env={"NEED_IFBENCH": "1", "IFBENCH_N": "100"}),
+             env={"NEED_IFBENCH": "1", "IFBENCH_N": "100", "IFBENCH_CAP": "4096"}),
+        dict(tag="ifbench-16k", suite="ifbench_diag", cap=CONTEXT_SHORT,
+             env={"NEED_IFBENCH": "1", "IFBENCH_N": "300", "IFBENCH_CAP": "16384"}),
         dict(tag="code-a", suite="chat", tasks="humaneval,mbpp", cap=CONTEXT_SHORT),
         dict(tag="reasoning-a", suite="chat",
              tasks="gpqa_diamond,aime2024,aime2025,ifeval,bfcl_simple_think",

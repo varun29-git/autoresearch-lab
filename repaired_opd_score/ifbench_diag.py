@@ -16,7 +16,7 @@ import sys
 
 WORK = Path("/root/w")
 N = int(os.environ.get("IFBENCH_N", "100"))
-CAP = 4096
+CAP = int(os.environ.get("IFBENCH_CAP", "16384"))
 
 
 def ngram_repeat(ids: list[int], n: int = 8, min_count: int = 3) -> float:
