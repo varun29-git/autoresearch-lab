@@ -254,7 +254,7 @@ def run(task: str, model_dir: Path, out: Path, *, cap: int, samples: int = 1,
         "samples": samples, "temperature": temperature, "top_p": top_p,
         "seed": seed, "limit": limit, "model": os.environ.get("EVAL_MODEL_SHA256"),
         "context": context,
-    }, sort_keys=True).encode()).hexdigest()
+    }, sort_keys=True).encode())
     out.mkdir(parents=True, exist_ok=True)
     checkpoint = out / "checkpoint.jsonl"
     manifest = out / "checkpoint_manifest.json"
