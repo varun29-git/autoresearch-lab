@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import shutil
 import tarfile
@@ -63,7 +64,7 @@ def main() -> None:
         target.write_bytes(blob)
         if name == "results.tar.gz" and target.stat().st_size:
             extracted = target.parent / "results"
-            staging = target.parent / "results.extracting"
+            staging = target.parent / f"results.extracting.{os.getpid()}"
             if staging.exists():
                 shutil.rmtree(staging, ignore_errors=True)
             staging.mkdir(parents=True, exist_ok=True)
