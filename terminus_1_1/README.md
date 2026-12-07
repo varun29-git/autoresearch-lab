@@ -17,7 +17,7 @@ The semantic distinctions are deliberate:
 - **CRR:** realized terminal return minus an alternative return from the same certified pre-action state and continuation policy. The alternative is not trained as a “chosen” answer.
 - **OPSD:** optional full-vocabulary forward-KL self-distillation pilot, not the existing shared-support reverse-KL OPD objective and not the core recipe.
 
-See `../docs/TERMINUS_1_1_TECHNICAL_CONTRACT_20261207.md` for the mathematical and evidence contract.
+See `../docs/TERMINUS_1_1_TECHNICAL_CONTRACT_20261207.md` for the mathematical and evidence contract, and `../docs/TERMINUS_1_1_IMPLEMENTATION_STATUS_20261207.md` for the exact reused-system inventory and remaining campaign gaps.
 
 ## Joint capability contract
 

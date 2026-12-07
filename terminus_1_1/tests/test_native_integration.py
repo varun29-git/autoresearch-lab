@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import numpy as np
 
 from terminus_1_1.closure import closure_candidates
 from terminus_1_1.evaluation import certificate_from_outcomes, paired_manifest
@@ -70,6 +71,53 @@ class NativeBoundaryTests(unittest.TestCase):
                 config_sha256="config", world_size=2, device=torch.device("cpu"))
             self.assertEqual(state["step"], 1)
             self.assertTrue(torch.equal(model.weight, original))
+
+    def test_old_logprob_forced_correction_uses_old_value(self):
+        import torch
+        from terminus_1_1.train_rl import old_logprobs
+        import terminus_1_1.train_rl as train_rl
+        row = dict(inputs=np.zeros(3, dtype=np.int64),
+                   positions=np.arange(3, dtype=np.int64),
+                   segments=np.zeros(3, dtype=np.int64),
+                   mask=np.array([False, True, True]),
+                   targets=np.array([-100, 1, 2]),
+                   sampler_logp=np.array([0., -.8, -.9], dtype=np.float32),
+                   forced=np.array([False, False, True]))
+        class Network:
+            def __init__(self):
+                self.embed_rot_out = torch.nn.Identity()
+                self.tok_embeddings = torch.nn.Embedding(4, 2)
+            def clear_fp8_weight_cache(self):
+                pass
+            def __call__(self, inputs, *args, **kwargs):
+                return self.embed_rot_out(inputs)
+        network = Network()
+        import contextlib
+        import sys
+        import types
+        layout_module = types.ModuleType("terminus.document_attention")
+        class Layout:
+            @classmethod
+            def from_cpu(cls, positions, segments):
+                return cls()
+            def to(self, device):
+                return self
+        layout_module.DocumentLayout = Layout
+        previous_layout = sys.modules.get("terminus.document_attention")
+        sys.modules["terminus.document_attention"] = layout_module
+        try:
+            with unittest.mock.patch("spark_cpt.rl_loss.token_logprobs",
+                                     return_value=torch.tensor([-.4, -.5])), \
+                 unittest.mock.patch.object(torch, "autocast", lambda *args, **kwargs: contextlib.nullcontext()), \
+                 unittest.mock.patch.object(torch.nn.Identity, "forward", lambda self, x: torch.ones(1, 3, 2)):
+                old_logprobs([row], network, network, torch.device("cpu"))
+        finally:
+            if previous_layout is not None:
+                sys.modules["terminus.document_attention"] = previous_layout
+            else:
+                del sys.modules["terminus.document_attention"]
+        self.assertAlmostEqual(float(row["sampler_logp"][1]), -.8)
+        self.assertAlmostEqual(float(row["sampler_logp"][2]), -.5)
 
     def test_paired_selection_uses_original_attempts(self):
         old = [dict(task_id="a", attempt_id=0, domain="math", lang="en", mode="high",

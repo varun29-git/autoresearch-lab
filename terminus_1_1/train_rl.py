@@ -5,6 +5,7 @@ from collections import defaultdict
 from pathlib import Path
 from types import SimpleNamespace
 import math
+import numpy as np
 
 from .objectives import (grpo_token_loss, objective_weights,
                          stratified_token_normalizers, validated_targets)
