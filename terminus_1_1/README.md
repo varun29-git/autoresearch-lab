@@ -50,6 +50,7 @@ Adapters read explicitly supplied pinned local JSONL files. They do not silently
 | `policy.py` | Strict recipe, cell semantics, scheduling, constrained selection, support sets. |
 | `schemas.py` | Validated task/decision/trajectory/counterfactual/control records and JSON reconstruction. |
 | `sources.py` | Explicit local source adapters and privileged-field-safe solver views. |
+| `repository_data.py` | Source-only patch controls, history-mining scans, native action/schema checks, turn-aligned retention, recovery masks, and repository diversity caps. |
 | `admission.py` | Mandatory executable controls, contamination exclusions, task/trajectory receipts. |
 | `objectives.py` | RLOO/centering, adaptive-length rewards, hardened clipped loss, forward-KL pilot helper. |
 | `packing.py` | Exact next-token assistant masks, partial spans, logprob projection, cell-homogeneous packing. |

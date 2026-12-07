@@ -340,3 +340,19 @@ The current tests use tiny synthetic tasks and small CPU torch tensors. They do 
 A draft campaign config cannot execute. A native acceptance receipt is bound to the immutable model/source/execution campaign identity and records exact booleans, two MI300X device identities, finite measurements, assistant-mask correctness, snapshot replay, and resume evidence. Authorization is a separate envelope; qualification never launches a job. A successful update must durably publish its checkpoint and event before it can be treated as a training result.
 
 The package is therefore a **research implementation with unqualified native execution**, not a completed production handoff or a measured seven-day result.
+
+## 12. Repository trajectory acceptance and scaling boundary
+
+Open repository trajectories are candidate evidence, not verified truth merely because an upstream record says `resolved`. The acceptance layer requires:
+
+- Production native tool parsing plus explicit argument types and required fields.
+- A complete changed-file list, including untracked files, restricted to an explicit source allowlist. Existing test edits, nested test directories, evaluation configuration, and new files shadowing official test patches are rejected.
+- Detection of answer-mining behavior through git history/reflog/tag/remote/object access and external retrieval. Repository sanitization must additionally make those answers physically unreachable; scanning alone is insufficient.
+- Fresh-process clean application and explicit test discovery, with intended base F2P failures, base P2P passes, complete gold passes, no-op F2P failures, complete candidate F2P/P2P verdicts, and no candidate-only regression. Empty or missing test evidence is never a pass.
+- Exact environment/evaluator hashes and replay evidence stored with the external artifact. A certificate generated from metadata alone is not an execution certificate.
+- Complete-turn rendering inside the native 32K context. Retention is measured in both messages and actual rendered tokens; arbitrary mid-turn token truncation is prohibited. Initial retention thresholds of 0.88 and 0.95 are pilot hypotheses, not universal optima.
+- Recovery supervision restricted to the verified continuation. Failed history stays as context, rollout-only privileged guidance is removed, and the source must be an existing open artifact, the student, or the parent—not newly commissioned external-teacher text.
+
+Initial corpus selection should optimize repository diversity and behavioral coverage rather than raw trajectory count. One trajectory per issue and at most three per repository are the initial caps. Pilot at 500, 1K, 2K, and 4K admitted examples, with a rough initial pool goal of 2–6K only if enough examples pass the full execution and hygiene gates. These are experimental choices, not evidence that larger SFT improves this 1.57B model.
+
+Each scaling decision must measure held-out execution, clean-apply/source-only rate, F2P/P2P behavior, broader regressions, parser failures, repeated actions, empty patches, context/step-limit exits, and general/Indic retention. Use repository/time-disjoint evaluation and at least three seeds. Small effects remain inconclusive when paired uncertainty is too wide. Scale only when outcomes improve without increased looping, support loss, or protected-language regression.
