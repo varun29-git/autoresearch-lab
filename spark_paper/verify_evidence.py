@@ -30,8 +30,23 @@ def main():
     parser.add_argument('--data-root', type=Path, required=True)
     parser.add_argument('--eval-root', type=Path, required=True)
     parser.add_argument('--post-root', type=Path, default=Path(__file__).resolve().parents[1] / 'repaired_opd_score')
+    parser.add_argument('--tokenizer-stats', type=Path, default=Path(__file__).resolve().parents[1] / 'spark_cpt/tokenizer/v5_rebuild/stats.json')
     args = parser.parse_args()
     data, ev, post = args.data_root.resolve(), args.eval_root.resolve(), args.post_root.resolve()
+    manuscript = (Path(__file__).resolve().parent / 'terminus_1_5b_technical_report.tex').read_text()
+    tokenizer_stats = read(args.tokenizer_stats)
+    close(tokenizer_stats['vocab_size'], 65536, 'final vocabulary size', tolerance=0)
+    close(tokenizer_stats['kept_spark'], 44224, 'retained donor vocabulary pieces', tolerance=0)
+    close(tokenizer_stats['kept_spark_by_class']['indic'], 3599, 'retained donor target-script pieces', tolerance=0)
+    close(tokenizer_stats['new_pieces'], 21312, 'vocabulary extension pieces', tolerance=0)
+    close(tokenizer_stats['new_chars'], 113, 'new target-script characters', tolerance=0)
+    close(tokenizer_stats['latin_indic_weight'], 8, 'romanized Indic vocabulary-selection weight', tolerance=0)
+    close(tokenizer_stats['english_weight'], 4, 'English vocabulary-selection weight', tolerance=0)
+    close(tokenizer_stats['code_weight'], 4, 'code vocabulary-selection weight', tolerance=0)
+    close(tokenizer_stats['spark_indic_unreachable_final'], 0, 'remaining unreachable target-script entries', tolerance=0)
+    for quantity in ['128K-entry', '43.187K', '21.25K', '113 required target-script', '64K entries']:
+        if quantity not in manuscript:
+            raise AssertionError(f'missing vocabulary statement: {quantity}')
     stock = read(ev / 'results_v4/bpb_stock.json')['groups']
     final = [json.loads(line) for line in (data / 'final_b2.events.jsonl').read_text().splitlines()]
     last_eval = [row for row in final if row.get('event') == 'eval'][-1]

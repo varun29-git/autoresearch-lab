@@ -1,8 +1,8 @@
 \begin{figure}[htbp]
 \centering
 \begin{tikzpicture}[stage/.style={draw=ciRule,rounded corners=1.5pt,fill=ciLight,text=ciNavy,align=center,minimum height=1.45cm,font=\small}, flow/.style={-{Stealth[length=2.2mm]},draw=ciBlue,thick}, note/.style={font=\scriptsize,text=ciSlate,align=center}]
-\node[stage,text width=2.35cm] (a) at (0,0) {\textbf{Vocabulary}\\65,536 tokens};
-\node[stage,text width=2.35cm] (b) at (3.2,0) {\textbf{Alignment}\\New rows};
+\node[stage,text width=2.35cm] (a) at (0,0) {\textbf{Vocabulary pruning}\\Donor core};
+\node[stage,text width=2.35cm] (b) at (3.2,0) {\textbf{Vocabulary extension}\\Multilingual pieces};
 \node[stage,text width=2.35cm] (c) at (6.4,0) {\textbf{Stable CPT}\\Balanced replay};
 \node[stage,text width=2.35cm] (d) at (9.6,0) {\textbf{Cosine annealing}\\Quality consolidation};
 \node[stage,text width=2.35cm] (e) at (12.8,0) {\textbf{Assistant SFT}\\Thinking + non-thinking};
@@ -10,8 +10,8 @@
 \draw[flow] (b) -- (c);
 \draw[flow] (c) -- (d);
 \draw[flow] (d) -- (e);
-\node[note] at (1.6,-1.15) {24.7--41.9\% fewer tokens};
-\node[note] at (4.8,-1.15) {New vocabulary rows};
+\node[note] at (1.6,-1.15) {43.187K donor pieces};
+\node[note] at (4.8,-1.15) {21.362K new pieces};
 \node[note] at (8.0,-1.15) {50\% Indic / 50\% replay};
 \node[note] at (11.2,-1.15) {Native-prose-rich mixture};
 \end{tikzpicture}

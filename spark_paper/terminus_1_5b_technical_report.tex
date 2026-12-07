@@ -92,7 +92,7 @@ In this work, we present \model{}, a compact multilingual language model develop
 
 The development of foundation models with increasingly general capabilities has become a central objective of artificial intelligence research. Recent advances in large-scale pre-training and post-training have produced models with broad competence in language understanding, mathematics, coding, and tool use \cite{qwen3,deepseekv3,gemma3}. These systems distill knowledge from extensive and diverse training data into their parameters, enabling a single model to support a wide range of downstream applications. Furthermore, reasoning-oriented models have demonstrated that additional computation at inference time can improve performance on complex problems \cite{deepseekr1,qwen3}. In parallel, the availability of open-weight models and efficient training methods has enabled broader investigation of model architectures, adaptation strategies, and deployment trade-offs \cite{olmo2,smollm2}. Nevertheless, the computational and memory requirements of foundation models remain important constraints, motivating research into compact models that retain strong language and reasoning capabilities.
 
-In this work, we introduce \model{}, a compact multilingual language and reasoning model developed from \donor{} through vocabulary transplantation, continual pre-training, and post-training. The model contains 1.57B parameters and supports English and seven Indic languages. It combines direct question answering, multi-step reasoning, structured instruction following, code generation, and native tool calls in a single model. This design provides a common foundation for applications requiring either concise responses or more extensive inference-time computation. Its development investigates how vocabulary design, continual pre-training, mixed-precision execution, and unified post-training can be combined to improve the capabilities of a compact foundation model.
+In this work, we introduce \model{}, a compact multilingual language and reasoning model developed from \donor{} through vocabulary transplantation, continual pre-training, and post-training. The model supports English and seven Indic languages. It combines direct question answering, multi-step reasoning, structured instruction following, code generation, and native tool calls in a single model. This design provides a common foundation for applications requiring either concise responses or more extensive inference-time computation. Its development investigates how vocabulary design, continual pre-training, mixed-precision execution, and unified post-training can be combined to improve the capabilities of a compact foundation model.
 
 \model{} introduces several key advancements to enhance its functionality and usability. First, it integrates thinking and non-thinking modes into one model, allowing users to select a direct response or explicit reasoning without changing checkpoints. Low- and high-effort thinking provide two operating points for reasoning tasks, while the same backbone supports native tool calls. Second, vocabulary transplantation replaces the donor's representation with a compact multilingual vocabulary while retaining useful donor knowledge. Native-script token counts fall by 24.7--41.9\%, improving the amount of text represented within a fixed token budget. Third, continual pre-training combines multilingual adaptation with English, code, mathematics, and reasoning replay, reducing native-script bits per byte from 0.5198 to 0.3863 while preserving the measured English language-modeling performance. Finally, a row-wise FP8 mixed-precision framework supports efficient adaptation by applying low-precision computation selectively and retaining sensitive operations and training state at higher precision.
 
@@ -112,41 +112,59 @@ We initialize \model{} from \donor{}, a dense decoder-only transformer \cite{spa
 
 \begin{table}[htbp]
 \centering
-\caption{Model architecture. The vocabulary-sized tied embedding is the principal parameter change relative to the donor.}
+\caption{Configuration of the base checkpoint. The decoder architecture is retained throughout vocabulary transformation.}
 \label{tab:architecture}
 \small
 \begin{tabularx}{\textwidth}{@{}>{\bfseries}p{0.37\textwidth}Y@{}}
 \toprule
 Property & Selection \\
 \midrule
-Unique parameters & 1,573,439,488 \\
 Decoder layers & 28 \\
-Hidden width / FFN width & 2,048 / 6,656 \\
+Hidden width / FFN width & 2K / 6.656K \\
 Query / KV heads; head dimension & 8 / 2; 256 \\
 Attention pattern & 21 local layers with window 512; 7 full-attention layers \\
 Attention output gate & Per-head sigmoid \\
 Activation & GELU-gated MLP \\
-Vocabulary & 65,536 pieces; tied input and output embeddings \\
-Pre-training sequence length & 4,096 input slots with document segments \\
+Vocabulary & 64K pieces; tied input and output embeddings \\
+Pre-training sequence length & 4K input slots with document segments \\
 Control tokens & BOS 0, EOS/EOD 1, pad 2 \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-The tied embedding contains 134,217,728 parameters, compared with 268,435,456 in the donor. The remaining tensors contain 1,439,221,760 parameters, giving 1,573,439,488 parameters in total. Embedding tying keeps the parameter count fixed between the input vocabulary and output classifier.
+The base checkpoint uses tied input and output embeddings. Vocabulary transformation resizes this shared table, but does not alter the decoder's non-embedding tensors. This separation allows the transformation to retain the trained backbone while changing the representation of text at both the input and output interfaces.
 
-\subsection{Vocabulary Transformation}
+\subsection{Vocabulary Pruning}
 
-The model uses a single 65,536-piece byte-level BPE. It retains 44,224 high-utility donor pieces and introduces 21,312 pieces for Indic representation and required script characters. Special IDs 0--13 and all 113 donor added tokens are preserved. Retained pieces keep their relative order, and merge ancestors are closed so that the pruned vocabulary remains realizable \cite{spark,bpe}.
+The first stage reduces the donor's 128K-entry byte-level BPE to a compact core of 43.187K pieces. The objective is to remove representation capacity that is unnecessary for the target languages while preserving useful coverage of English, code, mathematics, and existing Indic text. Rather than retaining a prefix of the donor vocabulary, the construction classifies pieces by their decoded byte content and script, then selects entries according to their utility on a multilingual curriculum sample.
 
-Candidate pieces compete for a fixed table using frequencies measured on a multilingual curriculum sample. Merge construction separates non-Indic operations from the Indic block, preserving efficient English and code tokenization while allowing target-script characters and merges to form independently. Unreachable entries are removed rather than being retained as vocabulary pieces that the encoder cannot emit.
+Script-aware filtering removes pieces belonging to unused scripts and byte fragments that are not required by any retained piece. Special tokens, byte fallbacks, and the two-byte prefixes required to construct target-script UTF-8 characters are protected. The fourteen pinned control-token IDs retain their original positions, and all 113 donor added tokens are preserved. The retained core includes 3.599K existing donor pieces with target-script coverage, alongside the general-language and control-token inventory.
 
-For each retained token, the corresponding donor embedding row is copied exactly. For a new token $v$, the donor tokenizer produces a constituent set $\mathcal C(v)$, and the initial row is
+For the remaining general-language candidates, occurrence counts are measured using the donor tokenizer on the curriculum sample. Romanized Indic occurrences receive a weight of eight, while English and code candidate counts receive a weight of four. These weights preserve coverage of the donor's existing capabilities while allocating capacity to multilingual adaptation. Candidates are considered in descending weighted-frequency order until the available capacity is filled.
+
+Vocabulary selection must also preserve the merge operations required to produce each retained piece. For a candidate $v$, let $\mathcal A(v)$ denote its recursively required merge ancestors. A candidate and its missing ancestors are admitted only if the complete closure fits within the remaining budget:
+\begin{equation}
+\mathcal V\leftarrow\mathcal V\cup\{v\}\cup\mathcal A(v),
+\qquad
+|\mathcal V\cup\{v\}\cup\mathcal A(v)|\leq V_{\mathrm{budget}}.
+\label{eq:pruning}
+\end{equation}
+Candidates whose closure contains excluded pieces or exceeds the budget are skipped. Retained donor pieces are reindexed compactly while preserving their relative order. This procedure retains the donor embedding associated with each selected piece without treating the original token IDs as immutable.
+
+Finally, the pruned tokenizer is checked for reachability. A vocabulary entry that cannot be emitted by the reconstructed merge graph does not provide useful representation capacity. Such entries are excluded and selection is repeated until no unreachable or orphaned entries remain. Pruning therefore operates on both the vocabulary inventory and its byte-level merge dependencies, rather than simply deleting rows from the embedding table.
+
+\subsection{Vocabulary Extension}
+
+The second stage extends the pruned core with 21.25K multilingual pieces and 113 required target-script characters, yielding a final vocabulary of 64K entries. New pieces are restricted to the target-script inventory and must lie within a single donor pre-tokenization chunk. This compatibility condition allows the extension to use the donor's byte representation and pre-tokenizer rather than introducing a separate encoding pipeline. Candidate multilingual pieces are selected using their occurrence frequencies on the same curriculum sample, subject to the remaining vocabulary budget and merge-ancestor constraints.
+
+The merge graph is reconstructed in two ordered blocks. The base block retains donor merges whose outputs cannot touch target-script UTF-8 prefixes. The subsequent target-script block first constructs the required byte prefixes and characters, then applies multilingual merges in their source rank order. Additional merges recover retained donor-only target-script pieces where possible. Keeping these operations separate prevents merges in the extended script inventory from changing the behavior of the base English and code representation.
+
+The extension also determines the initial parameters of the enlarged tied embedding. For every retained token, the corresponding donor embedding row is copied exactly. For each new token $v$, the donor tokenizer produces a constituent set $\mathcal C(v)$, and the new row is initialized as
 \begin{equation}
 e_v=\frac{1}{|\mathcal C(v)|}\sum_{j\in\mathcal C(v)} e^{\mathrm{donor}}_j.
 \label{eq:init}
 \end{equation}
-The output head shares the transplanted table. Every non-embedding tensor is unchanged. A dedicated alignment phase subsequently trains only the new rows before full-model continual pre-training begins \cite{fvt}.
+Because the input embedding and output classifier are tied, the same initialized row serves both functions. Every non-embedding tensor remains unchanged. A dedicated alignment phase subsequently trains only the new rows with retained rows frozen, before full-model continual pre-training begins \cite{fvt}. Pruning and extension thus form a single transformation: the former reallocates the donor's existing representation capacity, and the latter introduces new multilingual pieces with an initialization derived from the donor checkpoint.
 
 \subsection{Tokenizer Efficiency}
 
@@ -238,7 +256,7 @@ Three autograd/elementwise fusions reduce intermediate traffic while preserving 
 
 Weight codes and scales are cached within an optimizer interval using the weight's data pointer and mutation version. Caches are cleared after each optimizer step, so the next forward quantizes the updated FP32 master. Activation operands are constructed on demand and do not become an independent low-precision parameter set.
 
-The full-model log contains 24,890 optimizer-update records with mean update time 25.93 seconds, excluding separate evaluation and checkpoint events. Steady-state maximum allocated memory is 127.8 GiB per rank. These are absolute measurements of the selected configuration; they do not establish a BF16-relative speedup.
+The full-model log contains 24.89K optimizer-update records with mean update time 25.93 seconds, excluding separate evaluation and checkpoint events. Steady-state maximum allocated memory is 127.8 GiB per rank. These are absolute measurements of the selected configuration; they do not establish a BF16-relative speedup.
 
 \section{Continual Pre-training}
 
@@ -269,11 +287,11 @@ Code & 3\% & 3\% & 3\% & 3\% \\
 \end{tabularx}
 \end{table}
 
-Documents are packed into 4,096-token rows. Each segment starts at position zero with BOS, and attention does not cross a segment boundary. Padding contributes neither to a document position nor to the loss. A deterministic hierarchical mixture interleaves language, source, and stratum rather than following physical file order. Exact text hashes provide cross-phase duplicate exclusion.
+Documents are packed into 4K-token rows. Each segment starts at position zero with BOS, and attention does not cross a segment boundary. Padding contributes neither to a document position nor to the loss. A deterministic hierarchical mixture interleaves language, source, and stratum rather than following physical file order. Exact text hashes provide cross-phase duplicate exclusion.
 
 \subsection{Training Stages and Optimization}
 
-New embedding rows are first aligned with the backbone and retained rows frozen. The alignment phase consumes 610,912,766 scored targets. Full-model continual pre-training then proceeds with a warmup--stable--decay schedule and a final cosine anneal. The logged trajectory contains 56,718,691,135 scored targets and ends before the nominal 60B schedule endpoint.
+New embedding rows are first aligned with the backbone and retained rows frozen. The alignment phase consumes 0.611B scored targets. Full-model continual pre-training then proceeds with a warmup--stable--decay schedule and a final cosine anneal. The logged trajectory contains 56.72B scored targets and ends before the nominal 60B schedule endpoint.
 
 \begin{table}[htbp]
 \centering
@@ -287,7 +305,7 @@ Setting & Value \\
 Optimizer & AdamW, $\beta_1=0.9$, $\beta_2=0.95$, $\epsilon=10^{-8}$ \\
 Weight decay & 0.02 on projection matrices; zero on embeddings and norms \\
 Gradient clipping & Global norm 1.0 \\
-Global batch & 512 packed sequences; 2,097,152 input slots \\
+Global batch & 512 packed sequences; 2.097M input slots \\
 GPUs / ranks & 2 MI300X / 2 data-parallel ranks \\
 Microbatch / accumulation & 16 sequences / 16 microbatches per rank \\
 Master parameters and Adam state & FP32 \\
@@ -297,7 +315,7 @@ FP8 forward exception & First four decoder blocks use BF16 forward GEMMs \\
 Attention & Document-aware variable-length AITER kernels \\
 Peak learning rate & $5\times10^{-5}$ \\
 Nominal cosine-anneal horizon & 50B to 60B scored targets \\
-\textbf{Recorded endpoint} & \textbf{56,718,691,135 scored targets; 56,629,693,934 content tokens} \\
+\textbf{Recorded endpoint} & \textbf{56.72B scored targets; 56.63B content tokens} \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -352,7 +370,7 @@ Target-language answer and tool calls\par
 \label{fig:modes}
 \end{figure}
 
-Low effort is assigned to the shortest 35\% of thinking examples within each source, with an additional maximum of 4,096 reasoning tokens. Other thinking examples use high effort. This creates a data-side distinction between compact and extended reasoning without requiring a separate reasoning model.
+Low effort is assigned to the shortest 35\% of thinking examples within each source, with an additional maximum of 4K reasoning tokens. Other thinking examples use high effort. This creates a data-side distinction between compact and extended reasoning without requiring a separate reasoning model.
 
 For multi-turn data, half of the conversations selected by stable ID hash omit reasoning from earlier assistant turns while retaining their answers and tool calls. This matches clients that do not return reasoning in subsequent requests. Reasoning in the latest exchange remains available.
 
@@ -476,7 +494,7 @@ The results do not establish state-of-the-art multilingual quality. General know
 
 \section{Conclusion}
 
-\model{} presents a compact multilingual language model that unifies direct responses, low/high-effort reasoning, and native tool calls. A 65,536-piece vocabulary reduces native-script token counts by 24.7--41.9\%, while continual pre-training lowers native-script BPB by 25.7\% relative to the donor. A row-wise FP8 mixed-precision framework supports training with higher-precision state and selective BF16 computation.
+\model{} presents a compact multilingual language model that unifies direct responses, low/high-effort reasoning, and native tool calls. A 64K-piece vocabulary reduces native-script token counts by 24.7--41.9\%, while continual pre-training lowers native-script BPB by 25.7\% relative to the donor. A row-wise FP8 mixed-precision framework supports training with higher-precision state and selective BF16 computation.
 
 Post-training produces substantial improvements in multilingual arithmetic, reaching 66.23\% mean non-thinking accuracy across the seven target languages on GSM8K-Indic. High-thinking evaluation reaches 83.02\% on GSM8K and 58.40\% on MATH-500, alongside strong instruction-following and tool-call construction. The results support a unified multilingual model rather than separate direct-answer and reasoning systems. Further evaluation is required for long-context behavior, knowledge-intensive tasks, deployment efficiency, and fully autonomous agent workflows.
 
