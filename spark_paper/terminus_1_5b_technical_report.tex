@@ -1,0 +1,801 @@
+\documentclass[10pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[letterpaper,top=0.76in,bottom=0.78in,left=0.80in,right=0.80in,headheight=24pt,headsep=0.20in]{geometry}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,tabularx,array}
+\usepackage{caption}
+\usepackage{fancyhdr}
+\usepackage{url}
+\usepackage{hyperref}
+\usepackage{tikz}
+\usepackage{multicol}
+\usetikzlibrary{arrows.meta,positioning}
+
+\definecolor{ciNavy}{HTML}{15324A}
+\definecolor{ciBlue}{HTML}{21617A}
+\definecolor{ciSlate}{HTML}{52616B}
+\definecolor{ciLight}{HTML}{EDF3F5}
+\definecolor{ciRule}{HTML}{B8C7CD}
+\definecolor{ciGold}{HTML}{A66E15}
+\definecolor{ciGreen}{HTML}{367454}
+\definecolor{ciPurple}{HTML}{71528D}
+\definecolor{ciOrange}{HTML}{B75D2A}
+\definecolor{ciTeal}{HTML}{287C7B}
+\definecolor{ciRose}{HTML}{A0445B}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=ciBlue,
+  citecolor=ciBlue,
+  urlcolor=ciBlue,
+  pdftitle={Terminus 1.5B: Multilingual Adaptation through Vocabulary Transplantation and Continual Pre-training},
+  pdfauthor={Compact Intelligence},
+  pdfsubject={A compact multilingual language model and its measured development record},
+  pdfkeywords={Terminus, Indic language models, vocabulary transplantation, continual pre-training, multilingual language modeling, thinking and non-thinking}
+}
+\captionsetup{font=small,labelfont={bf,color=ciNavy},labelsep=period,skip=6pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.50em}
+\renewcommand{\arraystretch}{1.17}
+\setlength{\emergencystretch}{2em}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\color{ciSlate}Compact Intelligence}
+\fancyhead[R]{\small\color{ciSlate}Terminus 1.5B Technical Report}
+\fancyfoot[C]{\small\color{ciSlate}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\color{ciRule}\hrule width\headwidth height 0.4pt}
+\renewcommand{\footrulewidth}{0pt}
+
+\newcommand{\model}{Terminus 1.5B}
+\newcommand{\donor}{Spark-X2.6-1.7B-Base}
+\newcommand{\CPT}{continual pre-training}
+\newcommand{\BPB}{\operatorname{BPB}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{R}{>{\raggedleft\arraybackslash}X}
+\newcommand{\planned}[1]{\textcolor{ciSlate}{#1}}
+\newcommand{\TODO}[1]{\PackageError{Terminus}{Unverified statement: #1}{Remove this statement or bind it to evidence.}}
+
+\begin{document}
+\raggedbottom
+
+\thispagestyle{empty}
+\noindent
+{\fontsize{12}{14}\selectfont\bfseries\color{ciNavy}Compact Intelligence}
+\hfill
+{\small\color{ciSlate}\textbf{TECHNICAL REPORT}\quad December 2026}
+
+\vspace{5mm}
+{\color{ciNavy}\rule{\textwidth}{1.3pt}}
+\vspace{5mm}
+
+{\fontsize{24}{29}\selectfont\bfseries\color{ciNavy}Terminus 1.5B\par}
+\vspace{2mm}
+{\fontsize{15}{19}\selectfont\color{ciSlate}Multilingual Adaptation through Vocabulary Transplantation\\ and Continual Pre-training\par}
+\vspace{4mm}
+{\normalsize\textbf{Compact Intelligence}\par}
+\vspace{1mm}
+{\small\color{ciSlate}Evidence reviewed through 7 December 2026\par}
+\vspace{3mm}
+{\color{ciNavy}\rule{\textwidth}{0.6pt}}
+
+\begin{abstract}
+\noindent
+We present \model{}, a 1,573,439,488-parameter multilingual language model developed from \donor{}. Its principal modification is a 65,536-piece byte-level vocabulary that combines retained donor pieces with Indic pieces from Sarvam-1. Retained embedding rows are copied exactly; new rows are initialized from their donor-token constituents and aligned before full-model continual pre-training (CPT). On identical native-script text, the vocabulary reduces token counts by 24.7--41.9\% across seven Indic languages. CPT uses an FP8 mixed-precision framework with online row-wise quantization, BF16 computation in the first four blocks, BF16 weight gradients, and FP32 master parameters, optimizer state, and gradient communication. The archived CPT trajectory contains 56.72B scored targets, including 0.61B targets of new-row alignment and a partial cosine anneal. At its last recorded evaluation, mean native-script bits per byte is 0.3863, 25.7\% below the donor's 0.5198, while the English domain mean improves by 1.6\%. A separate, complete evaluation of the 24.75B-token CPT checkpoint yields seven-language macro accuracies of 39.7 on MILU and 38.4 on MMLU-Indic, compared with 35.3 and 34.5 for the archived donor baseline. These task results are checkpoint-specific, not final-model results. We also specify a shared assistant interface for thinking and non-thinking responses, low/high reasoning-effort controls, and native tool calls. Available assistant-stage results are reported independently of CPT. Final-CPT task evaluation, controlled base--assistant comparisons, matched low/high/off evaluation, 32K-context qualification, and device measurements remain open; we make no claim of a finished agentic or on-device release.
+\end{abstract}
+
+\noindent\textbf{Keywords:} multilingual language models; Indic languages; vocabulary transplantation; continual pre-training; small language models; thinking and non-thinking modes
+
+\input{figures/pipeline}
+
+\section{Introduction}
+
+Efficient multilingual adaptation is a representation problem as much as an optimization problem. When a tokenizer fragments native scripts into many short pieces, the same passage consumes more positions, more attention work, and more next-token predictions. Continued training can repair part of that mismatch, but it cannot recover the context and computation spent on an inefficient encoding. Conversely, replacing a pretrained vocabulary changes the output distribution and discards useful structure unless the embedding transplant is handled explicitly.
+
+\model{} addresses these coupled problems by adapting \donor{} through a bounded vocabulary transplant followed by CPT. The backbone is retained. The vocabulary is reduced from 131,072 to 65,536 pieces while Indic coverage is expanded, producing a 50\% smaller tied embedding table and a 7.86\% reduction in total parameter count. The objective is not a new general-purpose architecture. It is a compact model that represents English and seven Indic languages---Hindi, Bengali, Tamil, Telugu, Kannada, Marathi, and Gujarati---more efficiently, with a subsequent assistant interface that shares weights across response modes.
+
+The development record supports three conclusions. First, vocabulary transplantation is disruptive at initialization but recoverable: the immediate likelihood degradation is followed by steady improvement during new-row alignment and CPT. Second, the completed trajectory improves native-script language modeling without a corresponding loss in the measured English bits-per-byte (BPB) mean. Third, improvements are not uniform across tasks, languages, or training windows. In particular, a complete 24.75B-token task panel cannot be substituted for the missing final-CPT task panel, and a later supervised checkpoint cannot be used as evidence for its CPT parent.
+
+This report makes five contributions:
+\begin{enumerate}
+  \item a reproducible 65,536-piece vocabulary construction and exact embedding-row transplant, including merge closure, special-token preservation, and constituent-mean initialization;
+  \item a staged CPT recipe with balanced Indic/replay targets, document-isolated packing, and an exact distinction between nominal schedules and logged exposure;
+  \item an FP8 mixed-precision training framework for the Spark architecture, combining online row-wise quantization, selective BF16 computation, operator fusion, and higher-precision model state;
+  \item an evidence-separated evaluation of tokenization, intermediate CPT tasks, final-trace BPB, and supervised post-training, including negative and non-monotonic outcomes; and
+  \item a unified thinking/non-thinking assistant format with explicit loss semantics and an account of which response-mode, long-context, tool-use, and deployment claims have not yet been measured.
+\end{enumerate}
+
+\subsection{Evidence boundary}
+
+Table~\ref{tab:evidenceboundary} defines the checkpoints used in this report. ``Complete'' means that the stated evaluation covers its declared panel, not that model development is finished. The base model, intermediate CPT checkpoint, last recorded CPT checkpoint, and assistant checkpoints are distinct evaluation objects.
+
+\begin{table}[htbp]
+\centering
+\caption{Model lineage and evaluation coverage. Each score is attached to its checkpoint and response mode.}
+\label{tab:evidenceboundary}
+\small
+\begin{tabularx}{\textwidth}{@{}p{0.25\textwidth}p{0.18\textwidth}Y@{}}
+\toprule
+\textbf{Artifact} & \textbf{Exposure / stage} & \textbf{Evidence used here} \\
+\midrule
+65K transplant & Initialization & Tokenizer compression; immediate BPB; parameter count \\
+CPT update 5,760 & 24.745B scored targets & Complete MILU, MMLU-Indic, ARC-Indic, MMLU-Pro-Indic, and BhashaBench panels \\
+CPT final logged checkpoint & 56.719B scored targets & Per-language/domain BPB and archived training events; final task panel is absent \\
+SFT update 1,192 & 4K-stage assistant & Separate letter-likelihood, call-format, instruction, and reasoning evaluations; exact consumed token count not asserted \\
+SFT update 960 & 16K-stage assistant & Full 1,319-item no-thinking GSM8K result \\
+Post-trained 65K sibling & Auxiliary reference & Thinking and non-thinking observations on a transplanted sibling, not a controlled Terminus comparison \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Model and Vocabulary}
+
+\subsection{Backbone}
+
+The model is a \texttt{Spark2\_5ForCausalLM} causal decoder. Its 28 blocks combine 21 sliding-window attention layers with seven full-attention layers in a repeating three-local/one-global pattern. Each attention layer has eight query heads and two key/value heads of dimension 256. A per-head sigmoid gate multiplies the attention output before the output projection. The feed-forward network uses a GELU-gated intermediate of width 6,656 \cite{spark,gqa}.
+
+Sliding-window layers apply full-head rotary embeddings with base $10^4$; full-attention layers rotate 25\% of each head with base $5\times10^6$. RMSNorm uses $\epsilon=10^{-6}$. The donor's declared maximum position index is 1,048,576. That is an inherited configuration limit, not a context length established by our training or evaluation \cite{rope,rmsnorm}.
+
+\begin{table}[htbp]
+\centering
+\caption{Model geometry. The only model-level parameter change is the vocabulary-sized tied embedding.}
+\label{tab:architecture}
+\small
+\begin{tabularx}{\textwidth}{@{}>{\bfseries}p{0.35\textwidth}Y@{}}
+\toprule
+Property & Selection \\
+\midrule
+Model class & \texttt{Spark2\_5ForCausalLM} \\
+Unique parameters & 1,573,439,488 \\
+Decoder layers & 28 \\
+Hidden width / FFN width & 2,048 / 6,656 \\
+Query / KV heads; head dimension & 8 / 2; 256 \\
+Attention pattern & 21 local layers with window 512; 7 full-attention layers \\
+Attention output gate & Per-head sigmoid \\
+Activation & GELU-gated MLP \\
+Vocabulary & 65,536 pieces; tied input and output embeddings \\
+CPT sequence length & 4,096 input slots with document segments \\
+Control tokens & BOS 0, EOS/EOD 1, pad 2 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The tied embedding contains $65{,}536\times2{,}048=134{,}217{,}728$ parameters, compared with 268,435,456 in the donor. The remaining tensors contain 1,439,221,760 parameters. Thus the complete unique parameter count is
+\begin{equation}
+P = 134{,}217{,}728 + 1{,}439{,}221{,}760 = 1{,}573{,}439{,}488.
+\end{equation}
+The reduction is exactly 50\% of the embedding table and approximately 7.86\% of all parameters. ``1.5B'' is the model label, not an exact parameter count.
+
+\subsection{Vocabulary construction}
+
+The tokenizer is a single byte-level BPE with 65,536 entries. It retains 44,224 Spark pieces and introduces 21,312 pieces, of which 21,247 come from Sarvam-1 and 113 supply required target-script characters. It preserves IDs 0--13 and all 113 Spark added tokens. Kept pieces retain their relative order; BPE merge ancestors are closed so retained merges remain realizable \cite{spark,sarvam1,bpe}.
+
+The builder partitions merges into a base block that cannot touch Indic UTF-8 prefixes and a subsequent Indic block. English, code, mathematics, and Indic candidates compete for a fixed table using occurrence counts on a curriculum sample. The selected weighting multiplies romanized Indic counts by eight and both English/code candidate counts by four. Candidates whose required merge closure would exceed the table are skipped. Unreachable retained pieces are removed rather than left as vocabulary entries that the encoder can never emit. The selected artifact has SHA-256 prefix \texttt{19c2687fd40e} and contains 40,257 base and 39,409 Indic merges.
+
+This is a hybrid reuse of two byte-level token inventories, not a claim that the donor and Sarvam vocabularies are interchangeable. Their merge systems are rebuilt around the shared byte representation and the required Indic character inventory.
+
+\subsection{Embedding transplantation and alignment}
+
+For every retained token, the corresponding donor embedding row is copied bit-for-bit. For a new token $v$, let $\mathcal C(v)$ be the donor-token IDs produced when the donor tokenizer spells its surface. Its initial row is the unweighted mean
+\begin{equation}
+e_v = \frac{1}{|\mathcal C(v)|}\sum_{j\in\mathcal C(v)} e^{\mathrm{donor}}_j .
+\label{eq:init}
+\end{equation}
+The output head shares the transplanted table, and every non-embedding tensor is unchanged \cite{fvt}. The retained-row mean vector norm is 1.470, versus 1.109 for new rows. Equation~\eqref{eq:init} is an initialization choice, not a norm-matching or donor-equivalence guarantee.
+
+An initial alignment phase then updates only rows at indices 44,224 and above. The backbone and all retained rows are frozen, while zero decoupled weight decay on the tied table avoids shrinking unused rows. This phase records 610,912,766 scored targets before full-model CPT begins.
+
+\subsection{Tokenizer efficiency}
+
+For a document collection $D$, we report UTF-8 bytes per token,
+\begin{equation}
+b(D)=\frac{\sum_{d\in D}|\mathrm{UTF8}(d)|}{\sum_{d\in D}N_{\mathrm{tokens}}(d)},
+\qquad
+r=1-\frac{b_{\mathrm{donor}}(D)}{b_{\mathrm{Terminus}}(D)},
+\end{equation}
+where $r$ is the relative reduction in token count. The comparison uses identical text; a BOS token is included per document in the archived tokenizer-loss convention.
+
+\begin{table}[htbp]
+\centering
+\caption{Native-script tokenizer efficiency on 100 held-out documents per language. Higher bytes/token is better. Reduction is computed from unrounded values.}
+\label{tab:tokenizer}
+\small
+\begin{tabularx}{\textwidth}{@{}YRRRR@{}}
+\toprule
+\textbf{Language} & \textbf{Spark bytes/token} & \textbf{Terminus bytes/token} & \textbf{Token reduction} & \textbf{Documents} \\
+\midrule
+Hindi & 6.293 & 8.359 & 24.7\% & 100 \\
+Bengali & 5.336 & 7.477 & 28.6\% & 100 \\
+Tamil & 6.082 & 9.249 & 34.2\% & 100 \\
+Telugu & 4.472 & 7.691 & 41.9\% & 100 \\
+Kannada & 5.417 & 7.985 & 32.2\% & 100 \\
+Marathi & 6.172 & 8.661 & 28.7\% & 100 \\
+Gujarati & 5.350 & 7.332 & 27.0\% & 100 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Table~\ref{tab:tokenizer} and Figure~\ref{fig:tokenizer} establish representation efficiency, not task quality. The reserved partitions are withheld from our CPT data preparation; because the donor's original pretraining corpus is not fully specified, they are not claimed to be unseen by the donor.
+
+\input{figures/tokenizer}
+
+\section{Continual Pre-training}
+
+\subsection{Data mixture and packing}
+
+Each CPT pack assigns target allocations to an Indic half and an English replay half. The Indic half combines native prose and news, encyclopedic and diverse question answering, translated and aligned material, mathematics and STEM, multiple choice, and a small code allocation. The replay half covers English web text, code, mathematics, STEM and reasoning, and India-focused English. Within the Indic half, the nominal language weights are Hindi 15.5\%, Kannada 15.5\%, Tamil 15.0\%, Gujarati 14.5\%, Telugu 13.5\%, Bengali 13.5\%, and Marathi 12.5\% \cite{nemotronindic,sangraha}.
+
+Documents are packed into 4,096-token rows. Every segment begins at position zero with BOS; attention never crosses a segment boundary; and padding receives neither a position in a document nor a loss target. A hierarchical deterministic mixture interleaves language, source, and stratum rather than consuming physical file order. Exact text hashes provide cross-phase duplicate exclusion. The packing contract is not a near-duplicate detector and is not, by itself, benchmark decontamination.
+
+\begin{table}[htbp]
+\centering
+\caption{Target shares within the Indic half of the late recipe. Values describe packed source allocations, not a completed audit of realized source exposure. Math/STEM and multiple choice are shown separately; Fact-Seeking enters in A2.}
+\label{tab:curriculum}
+\small
+\begin{tabularx}{\textwidth}{@{}YRRRR@{}}
+\toprule
+\textbf{Source family} & \textbf{A1} & \textbf{A2} & \textbf{B1} & \textbf{B2} \\
+\midrule
+Native prose & 35\% & 33\% & 34\% & 38\% \\
+Diverse QA / encyclopedic & 22\% & 20\% & 20\% & 20\% \\
+Wiki-Rewrite & 10\% & 10\% & 10\% & 10\% \\
+Translated web & 8\% & 5\% & 4\% & 3\% \\
+Math textbooks and STEM & 22\% & 21\% & 16\% & 15\% \\
+Multiple choice & --- & --- & 5\% & 5\% \\
+Fact-Seeking & --- & 8\% & 8\% & 6\% \\
+Code & 3\% & 3\% & 3\% & 3\% \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The intended curriculum shifts late allocations toward native prose while reducing translated web. This schedule is motivated by staged adaptation and late-stage data consolidation, not by an ablation isolating any one source family \cite{ibrahim,olmo2,smollm2,wsd}. Source fallbacks can replace part of a native allocation with Wiki-Rewrite in the same language. Consequently, Table~\ref{tab:curriculum} must not be read as a proof of exact realized proportions.
+
+\subsection{Stages and optimization}
+
+Full-model training uses AdamW with $\beta_1=0.9$, $\beta_2=0.95$, and $\epsilon=10^{-8}$. Projection matrices receive weight decay 0.02; embeddings and norms receive zero. Global gradient-norm clipping is 1.0. The global batch is 512 packed sequences, or 2,097,152 input slots, using 16-sequence microbatches and 16 accumulated microsteps per rank on two MI300X data-parallel ranks. Gradients are reduced in FP32. The mean logged update contains approximately 2.013M scored targets rather than exactly 2.097M \cite{adamw,ddp}.
+
+The learning rate is $5\times10^{-5}$ after a 1.007B-target linear warmup that begins after alignment. It remains constant to the nominal 50B boundary and then follows cosine decay toward zero over a nominal 10B window:
+\begin{equation}
+\eta(t)=\frac{\eta_{\max}}{2}\left[1+\cos\!\left(\frac{\pi(t-t_0)}{10^{10}}\right)\right],
+\qquad t_0=50\times10^9.
+\end{equation}
+
+\begin{table}[htbp]
+\centering
+\caption{Executed CPT configuration. ``Nominal horizon'' is a schedule definition; the recorded endpoint is smaller.}
+\label{tab:cptconfig}
+\small
+\begin{tabularx}{\textwidth}{@{}>{\bfseries}p{0.36\textwidth}Y@{}}
+\toprule
+Setting & Executed value \\
+\midrule
+Optimizer & AdamW, $\beta_1=0.9$, $\beta_2=0.95$, $\epsilon=10^{-8}$ \\
+Weight decay & 0.02 on projection matrices; zero on embeddings and norms \\
+Gradient clipping & Global norm 1.0 \\
+Global batch & 512 packed sequences; 2,097,152 input slots \\
+GPUs / ranks & 2 MI300X / 2 data-parallel ranks \\
+Microbatch / accumulation & 16 sequences / 16 microbatches per rank \\
+Master parameters and Adam state & FP32 \\
+Gradient communication & FP32 \\
+Activation/residual computation & BF16 autocast \\
+Projection execution & Row-wise FP8 forward and input-gradient GEMMs; BF16 weight gradients \\
+FP8 forward exception & First four decoder blocks use BF16 forward GEMMs \\
+Attention & Document-aware variable-length AITER kernels \\
+Peak learning rate & $5\times10^{-5}$ \\
+Nominal cosine-anneal horizon & 50B to 60B scored targets \\
+\textbf{Recorded endpoint} & \textbf{56,718,691,135 scored targets; 56,629,693,934 content tokens} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{FP8 Mixed-Precision Training}
+\label{sec:fp8}
+
+Following the design principle of fine-grained mixed-precision training, we execute the compute-dense projection operations in FP8 while retaining numerically sensitive operators and optimizer state at higher precision \cite{deepseekv3}. The objective is to reduce low-precision GEMM work without making the whole network, the optimizer, or the communication path an eight-bit system. The Spark-specific implementation additionally accommodates its per-head attention gate and its sensitivity to forward quantization in the earliest blocks.
+
+\subsection{Online row-wise quantization}
+
+\input{figures/fp8}
+
+For a group $x$ of $K$ values along the reduction dimension, the online quantization rule is
+\begin{align}
+a(x)&=\max_j |x_j|,\\
+s(x;\epsilon)&=
+\begin{cases}
+1, & a(x)=0,\\
+\max\!\left(\dfrac{\max(a(x),\epsilon)}{240},\,1.1754943508222875\times10^{-38}\right), & a(x)>0,
+\end{cases}\\
+q(x)&=\operatorname{FP8}_{\mathrm{E4M3FNUZ}}\!\left[\operatorname{clip}\!\left(\frac{x}{s(x;\epsilon)},-240,240\right)\right].
+\end{align}
+Here $\epsilon=10^{-5}$ for forward activations and zero for gradients. The same row-wise rule applies independently to each output channel of a weight matrix and, after transposition, to each input channel required by the backward GEMM. Scales are FP32 and codes are E4M3-FNUZ with finite maximum 240. Row-wise scaling limits the effect of an outlier to its own vector rather than to an entire tensor \cite{deepseekv3,rocm}.
+
+For a BF16 activation tile $X\in\mathbb R^{m\times k}$ and FP32 master matrix $W\in\mathbb R^{n\times k}$, the forward operation is
+\begin{equation}
+Y = \operatorname{GEMM}_{\mathrm{BF16}}\!\left(Q(X),Q(W);s_X,s_W\right).
+\end{equation}
+The GEMM consumes FP8 codes and FP32 scale vectors, applies the scale factors in its epilogue, and returns BF16. The backend controls the internal GEMM accumulation; we do not assume that every partial product is represented in FP32. During the input-gradient computation, the output gradient is quantized with $\epsilon=0$ and the weight is quantized again in the transposed orientation. Weight gradients instead use the saved BF16 activation and BF16 gradient and produce an FP32 result:
+\begin{equation}
+\mathrm{d}W = \operatorname{FP32}\!\left(\mathrm{d}Y^{\mathsf T}X\right).
+\end{equation}
+Thus, ``FP8 training'' refers to forward and input-gradient GEMM operands, not to a universal FP8 backward. This distinction is central to the implementation's numerical contract.
+
+\subsection{Higher-precision state and sensitive operators}
+
+Master parameters and both AdamW moment buffers are FP32. Gradients are reduced across ranks in FP32. Attention, rotary operations, the per-head sigmoid projection and gate, GELU multiplication, residual connections, and the tied output classifier use BF16/FP32 as required by their implementations. In particular, \texttt{g\_proj} is an ordinary BF16 linear operation, and the tied table remains FP32; there is no FP8 vocabulary GEMM. FP8 is therefore confined to eligible QKV, output, gate/up, and down projection operations, not applied indiscriminately to the entire network.
+
+The first four decoder blocks are an explicit exception: their QKV, output, gate/up, and down forward GEMMs are BF16, while the input-gradient GEMMs retain FP8. This policy follows small-batch comparisons against an all-FP32 reference. Some tested all-FP8 batches reached gradient cosine similarity approximately 0.85; the early-block BF16-forward variant exceeded 0.90 on the tested batches, comparable to the tested BF16-forward policy. These microprobes identify a numerical risk and its mitigation. They do not replace a matched BF16 training ablation or establish that every layer has the same quantization sensitivity.
+
+\begin{table}[htbp]
+\centering
+\caption{Terminus mixed-precision map. The selected row-wise FP8 recipe is narrower than an all-FP8 forward/backward framework.}
+\label{tab:precision}
+\small
+\begin{tabularx}{\textwidth}{@{}p{0.23\textwidth}p{0.19\textwidth}p{0.18\textwidth}Y@{}}
+\toprule
+\textbf{Operator / state} & \textbf{Operand precision} & \textbf{Result / state} & \textbf{Notes} \\
+\midrule
+Projection forward & FP8 activation and weight & BF16 & First four blocks use BF16 operands \\
+Projection input gradient & FP8 gradient and transposed weight & BF16 & Gradient scale floor zero \\
+Projection weight gradient & BF16 activation and gradient & FP32 result & No FP8 weight-gradient claim \\
+Row scales & FP32 & FP32 & One scale per token row / weight channel \\
+Attention and output head & BF16 / FP32 & BF16 / FP32 & Includes BF16 \texttt{g\_proj}; tied head in FP32 \\
+Master weights & FP32 & FP32 & Latent weights, not FP8 parameters \\
+AdamW moments & FP32 & FP32 & Two moment buffers per auxiliary parameter \\
+Gradient all-reduce & FP32 & FP32 & Data-parallel mean over global scored targets \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Fused Spark execution}
+
+Three autograd/elementwise fusions reduce intermediate traffic while preserving the reference computation's rounding boundaries; they are not GEMM-into-Triton epilogues. First, the fused QKV projection is followed directly by partial or full rotary rotation, producing token-major Q/K/V for variable-length attention; the backward applies the inverse rotation directly into the QKV gradient. Second, the sigmoid output gate is fused with the attention output projection. Third, $\operatorname{GELU}(g)\odot u$ is fused with the gate/up and down projection sequence. Rotary, gate, and GELU arithmetic use FP32 intermediate values with the same BF16 rounding points as the reference path.
+
+The output-projection weight gradient can run on a side stream concurrently with attention backward. Variable-length AITER attention treats each document and each padding tail as a separate segment, so packed rows do not introduce cross-document attention. Row-wise scaling also avoids the transposed column-code materialization required by a block-scaled weight-gradient path.
+
+Online weight quantization is cached only within an optimizer interval. Each cache entry is identified by the weight's data pointer and mutation version and is dropped after the optimizer step; the next forward requantizes the updated FP32 master. Activation operands are constructed on demand. These rules prevent an eight-bit cache from becoming a stale second set of parameters.
+
+\subsection{Execution and numerical scope}
+
+Across 24,890 archived full-model update records, mean optimizer-update time is 25.93 seconds. Evaluation and checkpoint operations are separate events and are excluded from that mean. The final archived update reports 39,004 scored tokens/s/GPU; steady-state maximum allocated memory is 127.8 GiB per rank. These are measurements of the complete mixed-precision training configuration, not evidence of an FP8-versus-BF16 speedup.
+
+No claim here depends on FP8 being lossless. Gradient-fidelity probes establish why the early-layer exception exists; the full CPT trajectory establishes that the selected policy can optimize this model for the recorded horizon. A matched BF16 run remains necessary to quantify the policy's quality and throughput effects independently \cite{deepseekv3}.
+
+\subsection{Logged trajectory versus nominal completion}
+
+The last event records 56,718,691,135 scored targets and a learning rate of $1.2148\times10^{-5}$, approximately 24.3\% of peak. The final planned B3 interval from 56.7B to 60B is therefore not included. We call the artifact the \emph{56.72B CPT checkpoint} or the \emph{last recorded CPT checkpoint}, not a completed 60B model.
+
+The final recorded content-token count is 56,629,693,934. Content tokens, scored targets, and input slots answer different questions: the first tracks source content under the packing contract, the second drives the loss and learning-rate schedule, and the third determines batch geometry. They are not interchangeable.
+
+\input{figures/dynamics}
+
+\section{Evaluation Methodology}
+
+\subsection{Tokenizer-independent language modeling}
+
+Per-token cross-entropy is not directly comparable across vocabularies. We therefore compute bits per byte from the total negative log-likelihood $\mathcal L$ over the original UTF-8 byte count $B$:
+\begin{equation}
+\BPB=\frac{\mathcal L}{B\ln 2}.
+\end{equation}
+This normalization retains the actual prediction loss while removing the tokenizer's unit of account. Reported Indic macro averages are unweighted means over the seven language scores. The English summary is the unweighted mean over web, code, and mathematics. No equal-token weighting is hidden inside these averages.
+
+The BPB evaluation set contains 1,640 documents: 700 native-script documents (100 per language), 350 translated documents, 280 romanized documents, and 310 English web/code/math documents. Documents are cut under a common maximum-source-token rule before being encoded independently by each tokenizer. The native-script subset is used for tokenizer-efficiency claims; all groups are available for the final BPB audit.
+
+\subsection{Multiple-choice tasks}
+
+MILU, MMLU-Indic, ARC-Indic, and MMLU-Pro-Indic use 1,000 items per language and five validation exemplars, except where the dataset does not supply them. ARC uses its available test split. BhashaBench uses 500 items per language without few-shot exemplars. The predictor compares option-letter logits at the final prompt position rather than scoring full natural-language explanations. Indic macro averages exclude English and are unweighted over the seven target languages \cite{milu,mmluindic,arcindic,mmluproindic,bhashabench}.
+
+The donor and CPT scores use five-shot option-letter likelihood, except BhashaBench, which is zero-shot. The final release protocol fixes the evaluator commit, tokenizer, prompt rendering, BOS handling, item order, and per-item outputs for every compared checkpoint. Current scores are development measurements under this protocol, not claims of superiority to other models evaluated under different settings.
+
+\subsection{Assistant-stage measurements}
+
+Base-model letter scoring and assistant generation are different evaluations. Assistant tests distinguish correctness from termination: an unfinished response is not silently converted into a correct answer. The simple BFCL panel tests call-name/argument construction; it does not establish successful multi-turn tool execution or autonomous agent behavior. Long-context claims require direct evidence at the stated length, not a long sequence field in a configuration file.
+
+\section{Results}
+
+\subsection{Initialization disruption and BPB recovery}
+
+The transplant initially raises mean native-script BPB from 0.5198 to 0.5827. Alignment and early CPT rapidly reduce this disruption, and every target language finishes the recorded trajectory below its donor value (Figure~\ref{fig:dynamics}). At 56.72B targets, the unweighted native-script mean is 0.3863, a relative reduction of 25.7\%. Telugu has the largest absolute and relative reduction (0.5760 to 0.3929); Tamil has the lowest final BPB (0.3204).
+
+\begin{table}[htbp]
+\centering
+\caption{Held-out BPB at the last recorded CPT evaluation. Lower is better. Percentages are reductions relative to the donor, not percentage points.}
+\label{tab:bpb}
+\small
+\begin{tabularx}{\textwidth}{@{}YRRR@{}}
+\toprule
+\textbf{Language} & \textbf{Donor} & \textbf{CPT 56.72B} & \textbf{Reduction} \\
+\midrule
+Hindi & 0.4950 & 0.3817 & 22.9\% \\
+Bengali & 0.5408 & 0.4076 & 24.6\% \\
+Tamil & 0.4031 & 0.3204 & 20.5\% \\
+Telugu & 0.5760 & 0.3929 & 31.8\% \\
+Kannada & 0.5175 & 0.3791 & 26.7\% \\
+Marathi & 0.4782 & 0.3545 & 25.9\% \\
+Gujarati & 0.6277 & 0.4681 & 25.4\% \\
+\midrule
+\textbf{Native-script macro mean} & \textbf{0.5198} & \textbf{0.3863} & \textbf{25.7\%} \\
+Translated Indic macro mean & 0.4263 & 0.2938 & 31.1\% \\
+Romanized Indic macro mean & 1.6971 & 0.8088 & 52.3\% \\
+English web/code/math mean & 0.4846 & 0.4767 & 1.6\% \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The English domain improvements are much smaller: code moves from 0.2302 to 0.2187 (5.0\%), mathematics from 0.4137 to 0.4115 (0.5\%), and web from 0.8100 to 0.7999 (1.2\%). We therefore describe English BPB as retained with a small aggregate improvement, not as evidence of uniform English capability gains.
+
+The trajectory is not monotone in every cell. Gujarati native BPB rises late from 0.4642 at 53.31B to 0.4681 at 56.72B. The romanized macro increases from 0.7796 at 36.76B to 0.8088 at the endpoint despite remaining far below its donor value. These movements rule out a narrative of uninterrupted improvement and motivate checkpoint-level task comparisons.
+
+\subsection{Complete task panel at 24.75B tokens}
+
+Table~\ref{tab:tasks} summarizes the complete archived task panel at update 5,760. The Indic macro rises on every reported benchmark. The strongest movement is ARC-Indic, while BhashaBench is approximately flat. English declines on MILU, MMLU-Indic, and MMLU-Pro-Indic and improves slightly on ARC. The adaptation therefore has measurable cross-lingual and retention trade-offs rather than a single uniform effect.
+
+\begin{table}[htbp]
+\centering
+\caption{Archived accuracy (\%) for the stock donor and the 24.75B CPT checkpoint. Indic macro is the unweighted seven-language mean; deltas are percentage points. These are intermediate-CPT results under the archived protocol, not final-CPT or matched SFT results.}
+\label{tab:tasks}
+\small
+\begin{tabularx}{\textwidth}{@{}p{0.22\textwidth}RRRRRR@{}}
+\toprule
+& \multicolumn{3}{c}{\textbf{Indic macro}} & \multicolumn{3}{c}{\textbf{English}} \\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+\textbf{Benchmark} & \textbf{Donor} & \textbf{CPT} & \textbf{Delta} & \textbf{Donor} & \textbf{CPT} & \textbf{Delta} \\
+\midrule
+MILU & 35.3 & 39.7 & +4.4 & 53.7 & 48.5 & --5.2 \\
+MMLU-Indic & 34.5 & 38.4 & +3.9 & 56.2 & 53.2 & --3.0 \\
+ARC-Indic & 46.1 & 59.6 & +13.5 & 76.0 & 76.6 & +0.5 \\
+MMLU-Pro-Indic & 20.6 & 22.8 & +2.1 & 28.4 & 24.8 & --3.6 \\
+BhashaBench & 31.2 & 31.6 & +0.4 & --- & --- & --- \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Every target language improves on MILU, MMLU-Indic, ARC-Indic, and MMLU-Pro-Indic in this panel (Appendix~\ref{app:tasks}). Nevertheless, the English regressions and the small BhashaBench change prevent a blanket claim of improved multilingual competence. The large ARC movement also warrants explicit verification under the final frozen evaluator.
+
+\subsection{Post-training observations are not CPT results}
+
+A separate 4K SFT checkpoint (update 1,192) records macro accuracies of 43.0 on MILU, 40.4 on MMLU-Indic, 62.6 on ARC-Indic, and 72.0 on Belebele, with English scores of 49.4, 52.5, 77.7, and 84.8, respectively. These are assistant-stage observations, not improvements that can be attributed to SFT without the corresponding CPT parent evaluated under the same generation protocol.
+
+A 16K SFT checkpoint (update 960) achieves 72.33\% on the full 1,319-item GSM8K panel in non-thinking mode, with 2.12\% unfinished generations. The 4K checkpoint achieves 87.5\% on the 200-item simple BFCL call-format panel, 26.77\% on 198 GPQA-Diamond items, and 55.45\% strict accuracy on 541 IFEval items; the latter has a 22.55\% unfinished rate. On a separate 300-item IFBench panel, strict accuracy is 18.0\% and the unfinished rate is 11.0\%. These results establish partial assistant functionality and clear remaining failure modes, not a finished general assistant or autonomous tool user.
+
+\section{Thinking and Non-thinking Post-training}
+
+\subsection{A shared response interface}
+
+The assistant recipe uses the Spark stock chat template and one set of model weights for three response modes: non-thinking (\emph{off}), low-effort thinking, and high-effort thinking. Thinking and non-thinking are different input/output contracts, not different models. Low and high are selected through the template's \texttt{reasoning\_effort} system field; \texttt{enable\_thinking=False} selects the non-thinking contract \cite{qwen3}.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  mode/.style={draw=ciRule,rounded corners=2pt,fill=ciLight,text=ciNavy,align=left,inner sep=7pt,font=\small},
+  head/.style={font=\small\bfseries,text=ciNavy,align=center},
+  note/.style={font=\scriptsize,text=ciSlate,align=left}
+]
+\node[head] at (3.25,3.45) {Thinking (low or high effort)};
+\node[mode,text width=5.8cm,minimum height=3.15cm] at (3.25,1.55) {
+\texttt{<|User|>} \emph{question}\par
+\texttt{<|Bot|><think>}\par
+Target-language declaration\par
+English reasoning trace\par
+\texttt{</think>}\par
+Target-language answer and tool calls\par
+\texttt{<EOS>}
+};
+\node[head] at (10.55,3.45) {Non-thinking (off)};
+\node[mode,text width=5.8cm,minimum height=3.15cm] at (10.55,1.55) {
+\texttt{<|User|>} \emph{question}\par
+\texttt{<|Bot|></think>}\par
+\phantom{Target-language declaration}\par
+\phantom{English reasoning trace}\par
+Target-language answer and tool calls\par
+\texttt{<EOS>}
+};
+\node[note,text width=5.8cm] at (3.25,-0.45) {Loss includes the language line, reasoning, closing marker, final answer, and assistant tool calls.};
+\node[note,text width=5.8cm] at (10.55,-0.45) {Loss begins after the closing marker. No language line or reasoning trace is trained.};
+\end{tikzpicture}
+\caption{Shared assistant contracts. These are template examples, not generated qualitative samples. Tool definitions and system instructions are omitted for readability.}
+\label{fig:modes}
+\end{figure}
+
+Thinking begins with a declaration of the requested response language, followed by English reasoning, a closing marker, and the target-language answer. Non-thinking starts immediately after the closing marker and contains no reasoning trace or language declaration. Assistant tool calls are supervised in both modes. Tool responses and other context tokens remain visible but are excluded from the loss. Native calls use Spark's tagged tool-call format rather than a second model or an external reasoning module.
+
+For multi-turn examples, half of the conversations selected by stable ID hash omit reasoning from earlier assistant turns while retaining final answers and tool calls. This mirrors clients that do not return private reasoning in subsequent requests. Reasoning in the latest exchange remains present.
+
+\subsection{Loss and data validation}
+
+Let $z$ be the rendered token sequence and $\mathcal A$ the set of token positions belonging to supervised assistant spans. The next-token target is
+\begin{equation}
+y_i=\begin{cases}
+z_{i+1}, & i+1\in\mathcal A,\\
+\text{ignore}, & \text{otherwise.}
+\end{cases}
+\end{equation}
+Conversations are separate attention segments with positions restarted at zero. Packer stages support 4K, 8K, 16K, and 32K token capacities with target row-token allocations of 10\%, 20\%, 30\%, and 40\%. This is an implemented curriculum mechanism; only the 4K and 16K stages have the specific evaluation artifacts cited above. We do not claim completed 32K training or qualified 32K behavior.
+
+For low effort, the renderer assigns the shortest 35\% of thinking examples within each source, with an additional maximum of 4,096 reasoning tokens. Other thinking examples are high effort. The rule makes effort a data/template condition; it does not demonstrate that a user-selected effort level reliably changes accuracy, reasoning length, or latency.
+
+The renderer rejects forged special-token text, malformed tool arguments, foreign-model identity statements, target-script mismatches, and overlong rows. Each trained span must start and end on a token boundary, and its rendered prefix must match the template's generation prompt. Full-parameter SFT uses a peak learning rate of $2\times10^{-5}$, warmup over 1\% of scored targets, and cosine decay to 10\% of peak. These settings describe the implemented recipe; the final release record binds each cited checkpoint to its complete training contract and exact exposure.
+
+\subsection{What is measured in each mode}
+
+Table~\ref{tab:modesevidence} separates available mode evidence from claims still requiring a controlled comparison. The transplanted post-trained sibling is useful for exercising the two contracts, but it is not the Terminus SFT checkpoint and its thinking and non-thinking GSM8K panels have different sample sizes. No causal accuracy or latency advantage can be inferred from that comparison.
+
+\begin{table}[htbp]
+\centering
+\caption{Mode-specific evidence. ``Post-65K sibling'' refers to a transplanted Spark post-trained sibling, not Terminus SFT. Results across rows are not a controlled mode comparison.}
+\label{tab:modesevidence}
+\small
+\begin{tabularx}{\textwidth}{@{}p{0.21\textwidth}p{0.12\textwidth}p{0.15\textwidth}RRY@{}}
+\toprule
+\textbf{Model / stage} & \textbf{Mode} & \textbf{Task} & \textbf{Score} & \textbf{$n$} & \textbf{Interpretation} \\
+\midrule
+SFT 16K, update 960 & Off & GSM8K & 72.33\% & 1,319 & 2.12\% unfinished \\
+SFT 4K, update 1,192 & Off & Simple BFCL & 87.50\% & 200 & Call-format construction only \\
+SFT 4K, update 1,192 & Off & IFEval strict & 55.45\% & 541 & 22.55\% unfinished \\
+SFT 4K, update 1,192 & Off & IFBench strict & 18.00\% & 300 & 11.0\% unfinished \\
+Post-65K sibling & Off & GSM8K & 68.0\% & 250 & 3.2\% unfinished \\
+Post-65K sibling & High & GSM8K & 81.0\% & 100 & 13.0\% unfinished; not paired with off \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The Terminus SFT measurements therefore support non-thinking functionality and the implementation of all three contracts. They do not establish measured low/high reasoning behavior, a quality--latency trade-off, or reliable effort control in Terminus. A matched low/high/off panel on the same prompts, checkpoint, decoding policy, and scoring rules is required before making those claims.
+
+\section{Discussion}
+
+\subsection{What the evidence supports}
+
+The vocabulary change achieves its direct objective: it increases native-script information per token by 24.7--41.9\% and halves the tied table. Constituent-mean initialization does not preserve the donor function at step zero, but the subsequent trajectory recovers and surpasses donor-level native-script BPB. Balanced replay is compatible with small English BPB improvements in this run. The intermediate CPT panel also shows that token-level adaptation can coincide with better Indic multiple-choice scores, while English task regressions remain possible.
+
+The evidence does not isolate a unique causal factor. Vocabulary size, new embedding rows, language/source mixtures, training duration, learning-rate schedule, and precision policy vary as parts of one development program. There is no from-scratch 65K control, stock-tokenizer CPT control, alternative-initialization control, or matched replay-ratio ablation. Accordingly, we attribute the outcomes to the \emph{combined transplantation-plus-CPT recipe}, not to any single component.
+
+\subsection{Limitations}
+
+\textbf{Final-CPT task evidence is missing.} The complete multiple-choice panel is at 24.75B targets, whereas the latest BPB is at 56.72B. The final checkpoint needs the same complete task panel, plus a frozen donor and transplant control.
+
+\textbf{Evaluation independence is incomplete.} Exact-hash duplicate filtering is implemented, but a complete near-duplicate and benchmark-overlap audit is not preserved. The donor's original data is not fully known. Current task gains should not be interpreted as decontaminated, held-out estimates of generalization.
+
+\textbf{Run provenance needs consolidation.} The main trajectory is documented by contracts and event streams, but the early-alignment optimizer details and complete SFT stage contracts are not all preserved in the release record. Update indices are not substituted for missing token counts.
+
+\textbf{Later stages remain incomplete.} The nominal anneal stops before 60B. The cited SFT evidence covers early 4K and 16K stages, not a completed 32K curriculum or final assistant. Low/high/off behavior is implemented but not evaluated as a matched Terminus panel. Simple tool-call construction is not end-to-end agent evaluation.
+
+\textbf{Deployment is unmeasured.} No result here establishes FP8 serving parity, packed artifact size, loaded memory, on-device latency, energy use, or sustained generation behavior. The inherited one-million-position configuration and the implemented 32K packing option are not long-context quality results.
+
+\section{Conclusion}
+
+\model{} demonstrates a practical route from a general pretrained checkpoint to a compact multilingual base model: rebuild the vocabulary around native-script coverage, preserve retained embedding rows, align newly introduced rows, and continually train with multilingual data and replay. The resulting 1.573B-parameter model reduces native-script token counts by 24.7--41.9\% and ends the recorded CPT trajectory with a 25.7\% lower native-script BPB than its donor, alongside a small improvement in English BPB.
+
+The intermediate 24.75B task panel shows higher seven-language macro accuracy on the measured Indic benchmarks, accompanied by English regressions on three of them. A shared assistant interface subsequently specifies non-thinking, low-effort, and high-effort responses and native tool calls in one model. The available assistant results are deliberately kept separate from CPT evidence. Final-CPT task scores, controlled mode comparisons, fully audited data separation, long-context qualification, and device measurements are the remaining work; they are not silently assumed by this report.
+
+\appendix
+
+\section{Per-language Task Results at 24.75B Tokens}
+\label{app:tasks}
+
+The following tables reproduce the archived per-language accuracy values behind Table~\ref{tab:tasks}. Macro values are recomputed from the seven displayed languages and rounded to one decimal place. English is never included in an Indic macro.
+
+\begin{table}[htbp]
+\centering
+\caption{MILU and MMLU-Indic accuracy (\%) for the stock donor and 24.75B CPT checkpoint.}
+\label{tab:milulanguages}
+\small
+\begin{tabularx}{\textwidth}{@{}YRRRRRR@{}}
+\toprule
+& \multicolumn{3}{c}{\textbf{MILU}} & \multicolumn{3}{c}{\textbf{MMLU-Indic}} \\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+\textbf{Language} & \textbf{Donor} & \textbf{CPT} & \textbf{Delta} & \textbf{Donor} & \textbf{CPT} & \textbf{Delta} \\
+\midrule
+Hindi & 38.1 & 42.5 & +4.4 & 35.7 & 40.3 & +4.6 \\
+Bengali & 34.6 & 40.4 & +5.8 & 35.5 & 39.7 & +4.2 \\
+Tamil & 33.3 & 36.2 & +2.9 & 35.1 & 37.0 & +1.9 \\
+Telugu & 34.4 & 38.9 & +4.5 & 34.0 & 39.1 & +5.1 \\
+Kannada & 34.6 & 39.6 & +5.0 & 32.4 & 36.8 & +4.4 \\
+Marathi & 38.7 & 40.7 & +2.0 & 35.5 & 37.5 & +2.0 \\
+Gujarati & 33.5 & 39.4 & +5.9 & 33.6 & 38.7 & +5.1 \\
+\midrule
+\textbf{Indic macro} & \textbf{35.3} & \textbf{39.7} & \textbf{+4.4} & \textbf{34.5} & \textbf{38.4} & \textbf{+3.9} \\
+English & 53.7 & 48.5 & --5.2 & 56.2 & 53.2 & --3.0 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{ARC-Indic, MMLU-Pro-Indic, and BhashaBench accuracy (\%) at 24.75B tokens.}
+\label{tab:othertasks}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}YRRRRRRRRR@{}}
+\toprule
+& \multicolumn{3}{c}{\textbf{ARC-Indic}} & \multicolumn{3}{c}{\textbf{MMLU-Pro-Indic}} & \multicolumn{3}{c}{\textbf{BhashaBench}} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(l){8-10}
+\textbf{Language} & \textbf{D} & \textbf{C} & \textbf{$\Delta$} & \textbf{D} & \textbf{C} & \textbf{$\Delta$} & \textbf{D} & \textbf{C} & \textbf{$\Delta$} \\
+\midrule
+Hindi & 49.7 & 61.7 & +12.0 & 20.0 & 21.7 & +1.7 & 31.6 & 31.8 & +0.2 \\
+Bengali & 46.0 & 60.0 & +14.0 & 21.2 & 22.9 & +1.7 & 31.6 & 31.2 & --0.4 \\
+Tamil & 49.0 & 58.3 & +9.3 & 21.8 & 21.8 & +0.0 & 33.6 & 33.4 & --0.2 \\
+Telugu & 44.1 & 57.8 & +13.7 & 22.5 & 23.2 & +0.7 & 28.6 & 32.4 & +3.8 \\
+Kannada & 44.3 & 60.5 & +16.2 & 20.0 & 22.9 & +2.9 & 27.4 & 29.6 & +2.2 \\
+Marathi & 44.1 & 59.1 & +15.0 & 19.3 & 24.7 & +5.4 & 33.4 & 34.2 & +0.8 \\
+Gujarati & 45.3 & 59.5 & +14.2 & 19.6 & 22.1 & +2.5 & 32.4 & 28.6 & --3.8 \\
+\midrule
+\textbf{Macro} & \textbf{46.1} & \textbf{59.6} & \textbf{+13.5} & \textbf{20.6} & \textbf{22.8} & \textbf{+2.1} & \textbf{31.2} & \textbf{31.6} & \textbf{+0.4} \\
+English & 76.0 & 76.6 & +0.5 & 28.4 & 24.8 & --3.6 & --- & --- & --- \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Release Qualification Roadmap}
+\label{app:completion}
+
+The current report is self-contained as a development record. A final release report additionally requires the following measured evidence; none is presented as a completed result here.
+
+\begin{enumerate}
+  \item \textbf{Frozen final-CPT evaluation:} evaluate donor, transplant, 24.75B CPT, and 56.72B CPT on one immutable scorer with identical BOS behavior, prompts, examples, items, and raw per-item outputs.
+  \item \textbf{Data audit:} complete exact/near-duplicate and benchmark-overlap analysis across all source families and languages; publish exclusions and residual limitations before interpreting task gains.
+  \item \textbf{Checkpoint selection:} decide whether the unexecuted 56.7--60B interval belongs in the released lineage. Otherwise retain the 56.72B checkpoint explicitly as a partial-anneal artifact.
+  \item \textbf{SFT lineage and controls:} preserve every stage contract, consumed target count, mixture receipt, and parent hash; compare CPT and SFT under the same protocol rather than attributing differences by checkpoint chronology.
+  \item \textbf{Matched response modes:} measure low/high/off on identical prompts with full per-mode accuracy, answer correctness, thinking closure, EOS, repetition, output-token, latency, and memory distributions.
+  \item \textbf{Long context and tools:} qualify the 32K stage with long-document tasks; evaluate multi-turn tool execution, invalid calls, tool-result grounding, and recovery rather than call syntax alone.
+  \item \textbf{Release qualification:} bind code/config/tokenizer/data hashes, complete license review, verify export parity, measure artifact bytes and loaded memory, and evaluate serving throughput on explicitly named hardware.
+\end{enumerate}
+
+\section{References}
+
+\begin{thebibliography}{99}
+\setlength{\itemsep}{0.2em}
+\small
+
+\bibitem{spark}
+XHToken.
+\newblock \emph{Spark-X2.6-1.7B Base and accompanying model artifacts}.
+\newblock Donor architecture, tokenizer, and checkpoint, revision \texttt{b6e9cbe6e41892f2e14bc0eeb5d49c10e951837d}, 2026.
+\newblock \url{https://huggingface.co/XHToken/Spark-X2.6-1.7B-Base}.
+
+\bibitem{sarvam1}
+Sarvam AI.
+\newblock \emph{Sarvam-1 model and tokenizer}.
+\newblock Indic vocabulary source used by the transplantation procedure.
+\newblock \url{https://huggingface.co/sarvamai/sarvam-1}.
+
+\bibitem{vaswani}
+Vaswani, A., Shazeer, N., Parmar, N., Uszkoreit, J., Jones, L., Gomez, A. N., Kaiser, {\L}ukasz, and Polosukhin, I.
+\newblock Attention is all you need.
+\newblock \emph{NeurIPS}, 2017.
+\newblock \url{https://arxiv.org/abs/1706.03762}.
+
+\bibitem{gqa}
+Ainslie, J., Lee-Thorp, J., de Jong, M., Zemlyanskiy, Y., Lebr{\'o}n, F., and Sanghai, S.
+\newblock GQA: Training generalized multi-query transformer models from multi-head checkpoints.
+\newblock \emph{EMNLP}, 2023.
+\newblock \url{https://arxiv.org/abs/2305.13245}.
+
+\bibitem{rope}
+Su, J., Ahmed, M., Lu, Y., Pan, S., Bo, W., and Liu, Y.
+\newblock RoFormer: Enhanced transformer with rotary position embedding.
+\newblock \emph{Neurocomputing}, 2024.
+\newblock \url{https://arxiv.org/abs/2104.09864}.
+
+\bibitem{rmsnorm}
+Zhang, B. and Sennrich, R.
+\newblock Root mean square layer normalization.
+\newblock \emph{NeurIPS}, 2019.
+\newblock \url{https://arxiv.org/abs/1910.07467}.
+
+\bibitem{bpe}
+Sennrich, R., Haddow, B., and Birch, A.
+\newblock Neural machine translation of rare words with subword units.
+\newblock \emph{ACL}, 2016.
+\newblock \url{https://arxiv.org/abs/1508.07909}.
+
+\bibitem{fvt}
+Gee, L., Zugarini, A., Rigutini, L., and Torroni, P.
+\newblock Fast vocabulary transfer for language model compression.
+\newblock \emph{EMNLP Industry Track}, pages 409--416, 2022.
+\newblock \url{https://aclanthology.org/2022.emnlp-industry.41/}.
+
+\bibitem{ibrahim}
+Ibrahim, A., Th{\'e}rien, B., Gupta, K., Richter, M. L., Anthony, Q., Lesort, T., Belilovsky, E., and Rish, I.
+\newblock Simple and scalable strategies to continually pre-train large language models.
+\newblock 2024.
+\newblock \url{https://arxiv.org/abs/2403.08763}.
+
+\bibitem{olmo2}
+OLMo Team.
+\newblock 2 OLMo 2 furious.
+\newblock 2025.
+\newblock \url{https://arxiv.org/abs/2501.00656}.
+
+\bibitem{smollm2}
+Ben Allal, L., Lozhkov, A., Bakouch, E., et al.
+\newblock SmolLM2: When smol goes big---data-centric training of a small language model.
+\newblock 2025.
+\newblock \url{https://arxiv.org/abs/2502.02737}.
+
+\bibitem{wsd}
+H{\"a}gele, A., Bakouch, E., Kosson, A., Ben Allal, L., von Werra, L., and Wolf, T.
+\newblock Scaling laws and compute-optimal training beyond fixed training durations.
+\newblock \emph{NeurIPS}, 2024.
+\newblock \url{https://arxiv.org/abs/2405.18392}.
+
+\bibitem{qwen3}
+Yang, A., Li, A., Yang, B., et al.
+\newblock Qwen3 technical report.
+\newblock 2025.
+\newblock \url{https://arxiv.org/abs/2505.09388}.
+
+\bibitem{gemma3}
+Gemma Team.
+\newblock Gemma 3 technical report.
+\newblock 2025.
+\newblock \url{https://arxiv.org/abs/2503.19786}.
+
+\bibitem{deepseekv3}
+DeepSeek-AI.
+\newblock DeepSeek-V3 technical report.
+\newblock 2024.
+\newblock \url{https://arxiv.org/abs/2412.19437}.
+
+\bibitem{rocm}
+AMD ROCm.
+\newblock Transformer Engine and AITER documentation.
+\newblock FP8 matrix and variable-length attention implementation references.
+\newblock \url{https://github.com/ROCm/TransformerEngine} and \url{https://github.com/ROCm/aiter}.
+
+\bibitem{adamw}
+Loshchilov, I. and Hutter, F.
+\newblock Decoupled weight decay regularization.
+\newblock \emph{ICLR}, 2019.
+\newblock \url{https://arxiv.org/abs/1711.05101}.
+
+\bibitem{ddp}
+Li, S., Zhao, Y., Varma, R., Salpekar, O., Noordhuis, P., Li, T., Paszke, A., Smith, J., Vaughan, B., Damania, P., and Chintala, S.
+\newblock PyTorch Distributed: Experiences on accelerating data parallel training.
+\newblock \emph{Proceedings of the VLDB Endowment}, 13(12):3005--3018, 2020.
+\newblock \url{https://arxiv.org/abs/2006.15704}.
+
+\bibitem{nemotronindic}
+NVIDIA.
+\newblock \emph{Nemotron-Pretraining-Indic-CC-v1 and Nemotron-Pretraining-Indic-Specialized-v1}.
+\newblock Dataset collections used in the Indic source mixture.
+\newblock \url{https://huggingface.co/datasets/nvidia/Nemotron-Pretraining-Indic-CC-v1} and \url{https://huggingface.co/datasets/nvidia/Nemotron-Pretraining-Indic-Specialized-v1}.
+
+\bibitem{sangraha}
+AI4Bharat.
+\newblock \emph{Sangraha: Synthetic Indic data resources}.
+\newblock Verified native-script material used in training and held-out language modeling.
+\newblock \url{https://huggingface.co/datasets/ai4bharat/sangraha}.
+
+\bibitem{milu}
+AI4Bharat.
+\newblock \emph{MILU-1.5 evaluation dataset}.
+\newblock Multilingual task suite used with five-shot option-letter scoring.
+\newblock \url{https://huggingface.co/datasets/ai4bharat/MILU-1.5}.
+
+\bibitem{mmluindic}
+Sarvam AI.
+\newblock \emph{MMLU-Indic evaluation dataset}.
+\newblock \url{https://huggingface.co/datasets/sarvamai/mmlu-indic}.
+
+\bibitem{arcindic}
+Sarvam AI.
+\newblock \emph{ARC-Challenge-Indic evaluation dataset}.
+\newblock \url{https://huggingface.co/datasets/sarvamai/arc-challenge-indic}.
+
+\bibitem{mmluproindic}
+AI4Bharat.
+\newblock \emph{Indic MMLU-Pro evaluation dataset}.
+\newblock \url{https://huggingface.co/datasets/ai4bharat/indic-mmlu-pro}.
+
+\bibitem{bhashabench}
+BharatGen.
+\newblock \emph{BhashaBench-Multi evaluation dataset}.
+\newblock \url{https://huggingface.co/datasets/bharatgenai/BhashaBench-Multi}.
+
+\end{thebibliography}
+
+\end{document}

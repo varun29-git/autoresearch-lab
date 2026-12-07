@@ -1,0 +1,37 @@
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw=ciRule,rounded corners=2pt,fill=ciLight,text=ciNavy,align=center,font=\scriptsize,minimum height=0.78cm,inner sep=4pt},
+  flow/.style={-{Stealth[length=1.8mm]},draw=ciBlue,thick},
+  lab/.style={font=\scriptsize,text=ciSlate,align=center},
+  head/.style={font=\small\bfseries,text=ciNavy,align=center}
+]
+\node[head] at (3.5,2.35) {Forward projection};
+\node[box,text width=1.75cm] (x) at (0,1.35) {BF16 activation};
+\node[box,text width=1.75cm] (w) at (0,0) {FP32 master weight};
+\node[box,text width=1.85cm] (q) at (2.5,0.65) {Online row codes\\+ FP32 scales};
+\node[box,text width=1.7cm] (g) at (5,1.35) {Scaled GEMM};
+\node[box,text width=1.7cm] (y) at (7.5,1.35) {BF16 output};
+\node[box,text width=2.6cm,fill=ciGold!10] (state) at (11.2,0.65) {FP32 masters,\\AdamW moments,\\gradient all-reduce};
+\draw[flow] (x) -- (q);
+\draw[flow] (w) -- (q);
+\draw[flow] (q) -- (g);
+\draw[flow] (x) -- (g);
+\draw[flow] (g) -- (y);
+\draw[flow,draw=ciGold] (state) -- (w);
+\node[lab,text width=5.2cm] at (3.4,-0.65) {QKV, output, gate/up, down\\Layers 0--3: BF16 forward instead};
+
+\node[head] at (3.5,-1.55) {Backward projection};
+\node[box,text width=1.75cm] (dy) at (0,-2.75) {BF16 gradient};
+\node[box,text width=1.85cm] (dq) at (2.5,-2.75) {FP8 gradient codes\\+ transposed weight};
+\node[box,text width=1.7cm] (dx) at (5,-2.75) {BF16 input\\gradient};
+\node[box,text width=1.85cm] (dw) at (7.8,-2.75) {FP32 weight\\gradient};
+\draw[flow] (dy) -- (dq);
+\draw[flow] (dq) -- (dx);
+\draw[flow] (dy) -- (dw);
+\draw[flow,draw=ciGold] (dw) -- (state);
+\node[lab,text width=5.4cm] at (3.5,-3.95) {FP8 input-gradient GEMM\\BF16 weight-gradient GEMM, FP32 result};
+\end{tikzpicture}
+\caption{Terminus mixed-precision projection framework. FP8 is applied online to eligible forward and input-gradient operands; sensitive operators, weight-gradient outputs, master parameters, optimizer moments, and communication retain higher precision. The first four blocks use BF16 forward GEMMs.}
+\label{fig:fp8}
+\end{figure}

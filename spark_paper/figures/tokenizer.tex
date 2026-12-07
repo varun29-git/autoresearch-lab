@@ -1,0 +1,45 @@
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.82, every node/.style={transform shape}]
+\draw[->,draw=ciSlate] (0,0) -- (14.2,0);
+\draw[->,draw=ciSlate] (0,0) -- (0,3.6) node[above left=1pt and -14pt,font=\scriptsize,text=ciSlate] {Bytes per token};
+
+\draw[draw=ciRule] (0,0.0000) -- (0.04,0.0000) node[left=2pt,font=\scriptsize,text=ciSlate] {0};
+\draw[draw=ciRule] (0,0.6400) -- (0.04,0.6400) node[left=2pt,font=\scriptsize,text=ciSlate] {2};
+\draw[draw=ciRule] (0,1.2800) -- (0.04,1.2800) node[left=2pt,font=\scriptsize,text=ciSlate] {4};
+\draw[draw=ciRule] (0,1.9200) -- (0.04,1.9200) node[left=2pt,font=\scriptsize,text=ciSlate] {6};
+\draw[draw=ciRule] (0,2.5600) -- (0.04,2.5600) node[left=2pt,font=\scriptsize,text=ciSlate] {8};
+\draw[draw=ciRule] (0,3.2000) -- (0.04,3.2000) node[left=2pt,font=\scriptsize,text=ciSlate] {10};
+\fill[ciRule] (0.3500,0) rectangle ++(0.55,2.0138);
+\fill[ciBlue] (1.0200,0) rectangle ++(0.55,2.6749);
+\node[font=\scriptsize,text=ciNavy] at (0.8500,2.8549) {24.7\%};
+\node[font=\scriptsize,text=ciSlate] at (0.8500,-0.25) {Hindi};
+\fill[ciRule] (2.2500,0) rectangle ++(0.55,1.7075);
+\fill[ciBlue] (2.9200,0) rectangle ++(0.55,2.3926);
+\node[font=\scriptsize,text=ciNavy] at (2.7500,2.5726) {28.6\%};
+\node[font=\scriptsize,text=ciSlate] at (2.7500,-0.25) {Bengali};
+\fill[ciRule] (4.1500,0) rectangle ++(0.55,1.9462);
+\fill[ciBlue] (4.8200,0) rectangle ++(0.55,2.9597);
+\node[font=\scriptsize,text=ciNavy] at (4.6500,3.1397) {34.2\%};
+\node[font=\scriptsize,text=ciSlate] at (4.6500,-0.25) {Tamil};
+\fill[ciRule] (6.0500,0) rectangle ++(0.55,1.4310);
+\fill[ciBlue] (6.7200,0) rectangle ++(0.55,2.4611);
+\node[font=\scriptsize,text=ciNavy] at (6.5500,2.6411) {41.9\%};
+\node[font=\scriptsize,text=ciSlate] at (6.5500,-0.25) {Telugu};
+\fill[ciRule] (7.9500,0) rectangle ++(0.55,1.7334);
+\fill[ciBlue] (8.6200,0) rectangle ++(0.55,2.5552);
+\node[font=\scriptsize,text=ciNavy] at (8.4500,2.7352) {32.2\%};
+\node[font=\scriptsize,text=ciSlate] at (8.4500,-0.25) {Kannada};
+\fill[ciRule] (9.8500,0) rectangle ++(0.55,1.9750);
+\fill[ciBlue] (10.5200,0) rectangle ++(0.55,2.7715);
+\node[font=\scriptsize,text=ciNavy] at (10.3500,2.9515) {28.7\%};
+\node[font=\scriptsize,text=ciSlate] at (10.3500,-0.25) {Marathi};
+\fill[ciRule] (11.7500,0) rectangle ++(0.55,1.7120);
+\fill[ciBlue] (12.4200,0) rectangle ++(0.55,2.3462);
+\node[font=\scriptsize,text=ciNavy] at (12.2500,2.5262) {27.0\%};
+\node[font=\scriptsize,text=ciSlate] at (12.2500,-0.25) {Gujarati};
+\node[font=\scriptsize,text=ciNavy,align=left] at (10.3,3.35) {\textcolor{ciRule}{\rule{0.25cm}{0.12cm}} Source \quad \textcolor{ciBlue}{\rule{0.25cm}{0.12cm}} Terminus};
+\end{tikzpicture}
+\caption{Native-script tokenizer compression on identical held-out documents (100 per language). Longer bars are better: Terminus represents more UTF-8 bytes per token. Labels show token-count reduction.}
+\label{fig:tokenizer}
+\end{figure}

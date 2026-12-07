@@ -1,0 +1,65 @@
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.82, every node/.style={transform shape}]
+\fill[ciBlue!25] (0,5.45) rectangle (10,5.85);
+\fill[ciGold!30] (10,5.45) rectangle (12,5.85);
+\node[font=\small,text=ciNavy] at (5,5.65) {Stable CPT (83.3\%)};
+\node[font=\small,text=ciNavy] at (11,5.65) {Annealing (16.7\%)};
+
+\fill[ciBlue] (0.5000,0.0000) rectangle ++(1.45,1.5050);
+\fill[ciTeal] (0.5000,1.5050) rectangle ++(1.45,1.3760);
+\fill[ciRule] (0.5000,2.8810) rectangle ++(1.45,0.3440);
+\fill[ciGold] (0.5000,3.2250) rectangle ++(1.45,0.9460);
+\fill[ciPurple] (0.5000,4.1710) rectangle ++(1.45,0.0000);
+\fill[ciRose] (0.5000,4.1710) rectangle ++(1.45,0.1290);
+\draw[ciSlate] (0.5000,0) rectangle ++(1.45,4.3);
+\node[font=\scriptsize,text=ciSlate] at (1.2250,-0.28) {Stable I};
+\fill[ciBlue] (2.8500,0.0000) rectangle ++(1.45,1.4190);
+\fill[ciTeal] (2.8500,1.4190) rectangle ++(1.45,1.2900);
+\fill[ciRule] (2.8500,2.7090) rectangle ++(1.45,0.2150);
+\fill[ciGold] (2.8500,2.9240) rectangle ++(1.45,0.9030);
+\fill[ciPurple] (2.8500,3.8270) rectangle ++(1.45,0.3440);
+\fill[ciRose] (2.8500,4.1710) rectangle ++(1.45,0.1290);
+\draw[ciSlate] (2.8500,0) rectangle ++(1.45,4.3);
+\node[font=\scriptsize,text=ciSlate] at (3.5750,-0.28) {Stable II};
+\fill[ciBlue] (5.2000,0.0000) rectangle ++(1.45,1.4620);
+\fill[ciTeal] (5.2000,1.4620) rectangle ++(1.45,1.2900);
+\fill[ciRule] (5.2000,2.7520) rectangle ++(1.45,0.1720);
+\fill[ciGold] (5.2000,2.9240) rectangle ++(1.45,0.9030);
+\fill[ciPurple] (5.2000,3.8270) rectangle ++(1.45,0.3440);
+\fill[ciRose] (5.2000,4.1710) rectangle ++(1.45,0.1290);
+\draw[ciSlate] (5.2000,0) rectangle ++(1.45,4.3);
+\node[font=\scriptsize,text=ciSlate] at (5.9250,-0.28) {Anneal I};
+\fill[ciBlue] (7.5500,0.0000) rectangle ++(1.45,1.6340);
+\fill[ciTeal] (7.5500,1.6340) rectangle ++(1.45,1.2900);
+\fill[ciRule] (7.5500,2.9240) rectangle ++(1.45,0.1290);
+\fill[ciGold] (7.5500,3.0530) rectangle ++(1.45,0.8600);
+\fill[ciPurple] (7.5500,3.9130) rectangle ++(1.45,0.2580);
+\fill[ciRose] (7.5500,4.1710) rectangle ++(1.45,0.1290);
+\draw[ciSlate] (7.5500,0) rectangle ++(1.45,4.3);
+\node[font=\scriptsize,text=ciSlate] at (8.2750,-0.28) {Anneal II};
+\fill[ciBlue] (9.9000,0.0000) rectangle ++(1.45,1.9780);
+\fill[ciTeal] (9.9000,1.9780) rectangle ++(1.45,1.1610);
+\fill[ciRule] (9.9000,3.1390) rectangle ++(1.45,0.0860);
+\fill[ciGold] (9.9000,3.2250) rectangle ++(1.45,0.7740);
+\fill[ciPurple] (9.9000,3.9990) rectangle ++(1.45,0.1720);
+\fill[ciRose] (9.9000,4.1710) rectangle ++(1.45,0.1290);
+\draw[ciSlate] (9.9000,0) rectangle ++(1.45,4.3);
+\node[font=\scriptsize,text=ciSlate] at (10.6250,-0.28) {Anneal III};
+\draw[->,draw=ciSlate] (0.35,0) -- (0.35,4.55) node[above left=1pt and -14pt,font=\scriptsize,text=ciSlate] {Share of Indic half};
+
+\draw[draw=ciRule] (0.31,0.0000) -- (0.35,0.0000) node[left=2pt,font=\scriptsize,text=ciSlate] {0\%};
+\draw[draw=ciRule] (0.31,1.0750) -- (0.35,1.0750) node[left=2pt,font=\scriptsize,text=ciSlate] {25\%};
+\draw[draw=ciRule] (0.31,2.1500) -- (0.35,2.1500) node[left=2pt,font=\scriptsize,text=ciSlate] {50\%};
+\draw[draw=ciRule] (0.31,3.2250) -- (0.35,3.2250) node[left=2pt,font=\scriptsize,text=ciSlate] {75\%};
+\draw[draw=ciRule] (0.31,4.3000) -- (0.35,4.3000) node[left=2pt,font=\scriptsize,text=ciSlate] {100\%};
+\node[font=\scriptsize,text=ciNavy,anchor=west] at (0.6000,-0.8500) {\textcolor{ciBlue}{\rule{0.25cm}{0.12cm}} Native prose};
+\node[font=\scriptsize,text=ciNavy,anchor=west] at (4.6000,-0.8500) {\textcolor{ciTeal}{\rule{0.25cm}{0.12cm}} Diverse QA / encyclopedic};
+\node[font=\scriptsize,text=ciNavy,anchor=west] at (8.6000,-0.8500) {\textcolor{ciRule}{\rule{0.25cm}{0.12cm}} Translated web};
+\node[font=\scriptsize,text=ciNavy,anchor=west] at (0.6000,-1.2700) {\textcolor{ciGold}{\rule{0.25cm}{0.12cm}} STEM + multiple choice};
+\node[font=\scriptsize,text=ciNavy,anchor=west] at (4.6000,-1.2700) {\textcolor{ciPurple}{\rule{0.25cm}{0.12cm}} Fact-seeking};
+\node[font=\scriptsize,text=ciNavy,anchor=west] at (8.6000,-1.2700) {\textcolor{ciRose}{\rule{0.25cm}{0.12cm}} Code};
+\end{tikzpicture}
+\caption{Curriculum schedule and composition. The upper bar shows the relative allocation to stable training and annealing. Stacked bars show the Indic-half composition across five late-curriculum intervals. Native prose rises as translated web content declines.}
+\label{fig:mixture}
+\end{figure}
