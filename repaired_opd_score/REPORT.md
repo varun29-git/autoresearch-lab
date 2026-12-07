@@ -37,6 +37,44 @@ in `LEGACY_RESULTS.md`.
 - No result is called proved solely because it is numerically positive; paired
   uncertainty and generation-level transitions are required.
 
+## External comparison (published context)
+
+Published numbers for the comparison set are collected in
+`external/EXTERNAL_BENCHMARKS.json` and rendered in
+`external/EXTERNAL_TABLES.md`. They are context, not matched-harness results:
+vendor protocols differ, and two third-party tables disagree by up to 18 points
+on the same model and benchmark (Qwen3.5-2B MATH-500: 67.8 vs 85.8). Every row
+is traceable to a fetched model card; eight claims that could not be traced were
+excluded and are listed in the manifest.
+
+What the published context supports:
+
+- **GSM8K:** our 83.02 is above Qwen3.5-2B (76.2), Param2 (57.32), Krutrim-2
+  (71.0), and BharatGPT-3B (31.4), but below Gemma 4 E2B (90.1) and
+  MobileLLM-R2 (91.9).
+- **MATH-500:** our 58.4 is below every general model that publishes a number
+  (Qwen 67.8, Gemma 77.4, MobileLLM 91.0, MiniCPM5 94.6) and below the math
+  specialists (DeepSeek-R1-Distill 83.9, Sarvam-30B 97.0). This is a real loss,
+  not a protocol artifact.
+- **IFEval:** our 79.11 is narrowly above Qwen3.5-2B (78.6) and clearly above
+  Gemma 4 E2B (31.4), Param2 (34.05), and Krutrim-2 (73.0), but below LFM3-1.7B
+  (96.66) and MiniCPM5-2B (86.7).
+- **IFBench:** our 36.0 loose is above Gemma 4 E2B (25.7) but below Qwen3.5-2B
+  (41.3), LFM3-1.7B (73.03), Granite 4.2 3B (74.33), Nanbeige4.2-3B (54.6), and
+  MiniCPM5-2B (66.3).
+- **BFCL:** our 82.19 is BFCL v3 multiple/parallel/irrelevance, not BFCL v4
+  overall. It is not comparable to the published v4 numbers and is not used as a
+  win.
+- **Indic:** our MILU 51.84 and ARC-Indic 71.30 are below the larger upper
+  bounds (Sarvam-30B MILU 76.8, Gnani 78.74, Param2 ARC-Indic 90.1). We beat
+  Param2, Krutrim-2, and BharatGPT-3B on GSM8K and IFEval. No vendor in this set
+  publishes Belebele, so that comparison is ours alone.
+
+Matched-harness reruns are required before any of these become claims. The
+priority list is in `external/EXTERNAL_TABLES.md`. No GPU has been launched for
+that plan; the human authorizes paid evaluation instances, and no training or
+H100 is involved.
+
 ## Checkpoint and legacy evidence
 
 See `CHECKPOINT_AUDIT.json` for the tensor audit and `LEGACY_RESULTS.md` for the
