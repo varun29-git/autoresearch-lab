@@ -199,6 +199,7 @@ tar xzf plugin.tgz -C /opt || exit 1
 uv pip install --python /opt/vllm/bin/python "vllm==0.32.0" || exit 1
 uv pip install --python /opt/vllm/bin/python -e /opt/Spark-plugin --no-deps || exit 1
 uv pip install --python /opt/vllm/bin/python datasets safetensors immutabledict langdetect nltk absl-py emoji syllapy "math-verify[antlr4_13_2]" || exit 1
+uv pip install --python /opt/vllm/bin/python --no-deps "lm_eval==0.4.13" || exit 1
 if [ "__NEED_IFBENCH__" = "1" ] && [ ! -d /root/w/IFBench ]; then
   git clone --depth 1 https://github.com/allenai/IFBench.git /root/w/IFBench || exit 1
 fi
