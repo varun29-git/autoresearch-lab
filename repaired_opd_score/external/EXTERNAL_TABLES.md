@@ -77,14 +77,15 @@ DeepSeek-R1-Distill-1.5B reports AIME 2024 28.9, not AIME 2025. xLAM-2-1B shows 
 | xlam-2-1b-fc-r | bfcl_v4 | 30.44 | Not in the model card; card shows BFCL v3 only as an image. |
 | lfm3-1.7b | mmlu_pro | 78 | Aggregator estimate, not a model-card measurement. |
 
-## Matched-harness plan
+## Optional future work (not executed)
 
-Rerun these models through the clean harness before claiming a win or loss.
-Contexts: MATH-500 32K, other thinking-heavy tasks 16K, code 8K. Greedy
-decoding, natural completion, no forced closure, no repetition detector.
-The machine-readable spec is `rerun_specs.json`; `plan_rerun.py` validates it
-and prints dry-run commands without launching a GPU. Architecture and
-template flags are recorded in `tokenizer_probe.json`.
+No external model was run through the clean harness for this paper. The
+spec below is retained for future work only. Contexts: MATH-500 32K, other
+thinking-heavy tasks 16K, code 8K. Greedy decoding, natural completion, no
+forced closure, no repetition detector. The machine-readable spec is
+`rerun_specs.json`; `plan_rerun.py` validates it and prints dry-run commands
+without launching a GPU. Architecture and template flags are recorded in
+`tokenizer_probe.json`.
 
 | Priority | Model | Params | Fit | vLLM | Template | Readiness | Tasks |
 |---:|---|---|---|---|---|---|---|
@@ -119,5 +120,5 @@ Expanded runs: 77 across 19 models.
 | needs-multi-gpu | 9 | Needs 4x A10G (g5.12xlarge) or INT4. |
 | blocked-gated | 14 | HF repo requires access approval and a token. |
 
-No GPU has been launched for this plan. The human authorizes paid evaluation
-instances; no training and no H100.
+No GPU was launched. This spec is not part of the paper's evidence; it is
+retained only so a future matched comparison is reproducible.

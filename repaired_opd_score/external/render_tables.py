@@ -194,14 +194,15 @@ def main() -> None:
         )
     out += [
         "",
-        "## Matched-harness plan",
+        "## Optional future work (not executed)",
         "",
-        "Rerun these models through the clean harness before claiming a win or loss.",
-        "Contexts: MATH-500 32K, other thinking-heavy tasks 16K, code 8K. Greedy",
-        "decoding, natural completion, no forced closure, no repetition detector.",
-        "The machine-readable spec is `rerun_specs.json`; `plan_rerun.py` validates it",
-        "and prints dry-run commands without launching a GPU. Architecture and",
-        "template flags are recorded in `tokenizer_probe.json`.",
+        "No external model was run through the clean harness for this paper. The",
+        "spec below is retained for future work only. Contexts: MATH-500 32K, other",
+        "thinking-heavy tasks 16K, code 8K. Greedy decoding, natural completion, no",
+        "forced closure, no repetition detector. The machine-readable spec is",
+        "`rerun_specs.json`; `plan_rerun.py` validates it and prints dry-run commands",
+        "without launching a GPU. Architecture and template flags are recorded in",
+        "`tokenizer_probe.json`.",
         "",
         "| Priority | Model | Params | Fit | vLLM | Template | Readiness | Tasks |",
         "|---:|---|---|---|---|---|---|---|",
@@ -231,8 +232,8 @@ def main() -> None:
         f"| needs-multi-gpu | {counts.get('needs-multi-gpu', 0)} | Needs 4x A10G (g5.12xlarge) or INT4. |",
         f"| blocked-gated | {counts.get('blocked-gated', 0)} | HF repo requires access approval and a token. |",
         "",
-        "No GPU has been launched for this plan. The human authorizes paid evaluation",
-        "instances; no training and no H100.",
+        "No GPU was launched. This spec is not part of the paper's evidence; it is",
+        "retained only so a future matched comparison is reproducible.",
         "",
     ]
     (HERE / "EXTERNAL_TABLES.md").write_text("\n".join(out))
