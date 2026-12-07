@@ -175,8 +175,8 @@ def turn_aligned_prefix(messages, render, *, context=32768,
     It must not truncate its input. A fitting complete trajectory is always
     preferred. Prefix retention is measured in both messages and actual tokens.
     """
-    if type(context) is not int or context != 32768 or not messages:
-        raise ValueError("native 32K context and nonempty messages required")
+    if type(context) is not int or context not in (32768, 65536, 131072, 262144) or not messages:
+        raise ValueError("reviewed 32K/64K/128K/256K context and nonempty messages required")
     for name, value in (("message", min_message_retention), ("token", min_token_retention)):
         if not math.isfinite(value) or not 0 < value <= 1:
             raise ValueError("invalid " + name + " retention requirement")

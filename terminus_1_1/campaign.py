@@ -179,6 +179,7 @@ def execution_config(config):
     result.update(native_qualification=config["native_qualification"],
                   human_authorized=config["human_authorized"],
                   external_teacher=config["external_teacher"],
+                  campaign_id=config["campaign_id"],
                   config_sha256=config["config_sha256"])
     return result
 

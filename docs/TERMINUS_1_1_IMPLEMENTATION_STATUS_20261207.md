@@ -21,7 +21,7 @@
 | Indic translation | Existing prose/code splitting and math/number/label/script/length checks | Reused approach from `spark_cpt/i5_translate.py` and `i5_shards.py`; no new translation run |
 | Evaluation | Outcome taxonomy, whole-group invalidation, paired attempt manifests, support dynamics, per-language/mode evidence coverage | `evaluation.py`, `pipeline.py`; no real benchmark campaign |
 | Budget/curriculum | Named source quotas, translation budgets, seven-day hour/token allocations, 32K→64K→128K→256K plan | Planning documents only, not a completed scheduler |
-| Synthetic regression suite | 88 tests after forced-closure correction regression | All pass on CPU; does not establish model quality |
+| Synthetic regression suite | 113 tests covering masks, objectives, replay, runtime admission, source adapters, phase ledgers and long-context receipts | All pass on CPU; does not establish model quality or native execution |
 
 ## 2. External systems and code actually reused
 
@@ -49,8 +49,8 @@ These should be adopted deliberately rather than reimplemented casually:
 
 | System | Why it matters | Current gap |
 |---|---|---|
-| **OpenHands / mini-swe-agent execution loop** | Real repository tools, observations, patch extraction, sandbox lifecycle | No integrated production repository environment or clean verifier |
-| **SWE-bench current harness and test-poisoning defenses** | Official clean execution, test-state restoration, new-file poisoning controls | Acceptance helpers exist, but no actual current-harness adapter/run |
+| **OpenHands / mini-swe-agent execution loop** | Real repository tools, observations, patch extraction, sandbox lifecycle | `repo_runtime.py` now provides an optional upstream SWE-bench adapter and strict admission/evidence checks. Real Docker execution remains unavailable/unqualified locally; there is still no OpenHands episode runtime or exact container snapshot backend. |
+| **SWE-bench current harness and test-poisoning defenses** | Official clean execution, test-state restoration, new-file poisoning controls | `repo_runtime.py` calls upstream `run_instance` when installed and enforces digest-pinned images, source-only patches, new-file collision rejection, autoload-file rejection and exact F2P/P2P statuses. `run_and_verify` additionally requires the upstream test-output status map. No real upstream run has been executed here. |
 | **R2E-Gym executable environment** | Executable task instances and reproduction tests | No environment lifecycle or Docker adapter |
 | **VERL / AgentRL / GiGPO implementations** | Mature distributed rollout/training orchestration and agent environment interfaces | Current code is a custom two-rank update path, not a complete RL system |
 | **GSPO / sequence-level corrections** | Alternative long-trajectory off-policy variance control | Not selected or implemented; requires an admitted comparison |
@@ -63,10 +63,10 @@ These should be adopted deliberately rather than reimplemented casually:
 ## 4. Missing before a real campaign
 
 1. **Production repository runtime:** sanitized fresh checkout, no future Git history, no network, exact snapshot/restore/fork, source-only patch application, clean-process scoring, immutable tests, full regression and negative controls.
-2. **Complete campaign driver:** actual data loaders for every named source, deterministic cell scheduler, multi-epoch/multi-update RFT, fresh rollouts, evaluation checkpoints, resume, and bounded phase transitions. Current entry points perform one update and checkpoint it.
+2. **Complete campaign driver:** `driver.py` now implements resumable bounded RFT/RL phase state, domain-balanced fresh selection, zero-signal handling and durable-update requirements; `campaign_runtime.py` loads Spark once and performs multi-update native RFT. Fresh RL requires an injected rollout function; production rollout workers are not implemented. `named_sources.py` adds adapters for the major planned sources, but generic helpers still need production schema validation for every corpus. Remaining gaps are native execution, complete long-context rollout orchestration, and real evaluation.
 3. **Dataset-specific converters:** native Spark records for `SWE-rebench`, `R2EGym-SFT`, `SWE-smith xml`, `SWE-Gym`, `Updesh`, `Aya`, `Sangraha`, `BPCC`, `xLAM`, `Nemotron-SFT-Agentic-v2/v4`, `Dolci`, `DeepMath`, `DAPO`, and `ReTerm`. Generic helpers are not a complete corpus build.
 4. **Native MI300X acceptance:** actual two-rank forward/backward parity, sampler/logprob correctness, memory, throughput, exact resume, and checkpoint publication. CPU tests do not substitute.
-5. **Long-context implementation:** variable pack contexts, 64K/128K/256K native qualification, efficient prefill/decode and memory measurement, then staged training. Current `build_args` rejects non-32K contexts deliberately.
+5. **Long-context implementation:** `build_args` and prefix admission now support reviewed 64K/128K/256K configurations with a matching native receipt. Actual native kernels, rollout scheduling, memory/throughput measurements and staged runs remain unqualified; the default is still 32K.
 6. **Real evaluation:** exact parent/candidate comparisons at all lengths and all Indic language/modes, new-family support, paired seeds, false-pass/false-negative audits, and native language fidelity.
 7. **External-system adapters:** OpenHands/mini-swe-agent or R2E execution, current SWE-bench harness, and an appropriate distributed RL framework if it can support the custom Spark model without changing semantics.
 

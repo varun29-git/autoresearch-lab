@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+import json
 import math
 
 from .admission import digest_path
@@ -17,8 +18,37 @@ def build_args(config):
         if key not in config:
             raise ValueError("missing RFT config: " + key)
     context = config["context"]
-    if type(context) is not int or context != 32768:
-        raise ValueError("Terminus 1.1 uses the parent 32K contract")
+    if type(context) is not int or context not in (32768, 65536, 131072, 262144):
+        raise ValueError("context must be a reviewed 32K/64K/128K/256K stage")
+    if context != 32768:
+        evidence = config.get("context_qualification_evidence")
+        if not isinstance(evidence, dict) or set(evidence) != {"path", "sha256"}:
+            raise ValueError("long-context stage requires an external hash-bound qualification receipt")
+        from .campaign import file_sha256
+        if file_sha256(evidence["path"]) != evidence["sha256"]:
+            raise ValueError("long-context qualification evidence changed")
+        proof = json.loads(Path(evidence["path"]).read_text())
+        required = {"schema", "campaign_id", "context", "passed", "world", "backend",
+                    "devices", "peak_reserved_gib", "prefill_seconds", "decode_seconds",
+                    "training_step_exact", "resume_exact", "assistant_masks_exact",
+                    "snapshot_replay_exact"}
+        if not isinstance(proof, dict) or set(proof) != required:
+            raise ValueError("long-context receipt has unknown or missing fields")
+        if proof["schema"] != "terminus_1_1_context_receipt_v1" or proof["campaign_id"] != config.get("campaign_id"):
+            raise ValueError("long-context receipt belongs to another campaign")
+        if proof["context"] != context or proof["passed"] is not True or proof["world"] != 2 or proof["backend"] != "rccl":
+            raise ValueError("long-context two-rank RCCL acceptance is required")
+        if not isinstance(proof["devices"], list) or len(proof["devices"]) != 2:
+            raise ValueError("two native device identities required")
+        if any(not isinstance(device, str) or "mi300" not in device.casefold() or "h100" in device.casefold()
+               for device in proof["devices"]):
+            raise ValueError("long-context execution is restricted to MI300X")
+        for key in ("training_step_exact", "resume_exact", "assistant_masks_exact", "snapshot_replay_exact"):
+            if proof[key] is not True:
+                raise ValueError("long-context execution evidence missing: " + key)
+        for key in ("peak_reserved_gib", "prefill_seconds", "decode_seconds"):
+            if isinstance(proof[key], bool) or not isinstance(proof[key], (int, float)) or not math.isfinite(proof[key]) or proof[key] <= 0:
+                raise ValueError("invalid long-context measurement: " + key)
     learning_rate = config.get("peak_lr", config.get("learning_rate"))
     if isinstance(learning_rate, bool) or not isinstance(learning_rate, (int, float)) or not 0 < learning_rate <= 1e-3:
         raise ValueError("finite positive post-training learning rate required")

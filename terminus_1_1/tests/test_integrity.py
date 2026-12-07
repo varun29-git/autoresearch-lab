@@ -205,6 +205,7 @@ class CampaignEvidenceTests(unittest.TestCase):
             execution = campaign.execution_config(qualified)
             self.assertTrue(campaign.verify_authorized_execution(execution))
             self.assertEqual(execution["peak_lr"], execution["learning_rate"])
+            self.assertEqual(execution["campaign_id"], qualified["campaign_id"])
             qualified["execution"]["weights"] = "other"
             with self.assertRaises(ValueError):
                 campaign.execution_config(qualified)

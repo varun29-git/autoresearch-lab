@@ -102,8 +102,8 @@ def validate_recipe(value=RECIPE):
         raise ValueError("Terminus 1.1 requires exactly two declared ranks")
     validate_shares(value["shares"], DOMAINS, "domains")
     validate_shares(value["mode_shares"], MODES, "modes")
-    if type(value["context"]) is not int or value["context"] != 32768:
-        raise ValueError("invalid parent context")
+    if type(value["context"]) is not int or value["context"] not in (32768, 65536, 131072, 262144):
+        raise ValueError("invalid reviewed parent context")
     integer_bounds = dict(group=(2, 16), warmup_updates=(1, 10000),
         counterfactuals_per_trajectory=(1, 4), max_recovery_horizon=(1, 64),
         max_resample_waves=(1, 8))

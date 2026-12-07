@@ -2,7 +2,7 @@
 
 Auditable, CPU-tested research implementation for the **joint math + repository coding + general agent + Indic retention** campaign on the existing Spark-based ~1.57B / 32K parent.
 
-**Current status:** core contracts and a native two-rank update path are implemented and tested with tiny synthetic artifacts. No real corpus, teacher generation, checkpoint, training run, or MI300X qualification has run. Native ROCm behavior, production repository sandboxing, end-to-end campaign orchestration, and model-quality gains remain unvalidated.
+**Current status:** core contracts, an optional upstream SWE-bench adapter, named-source converters, a resumable campaign driver and a native two-rank update path are implemented and tested with tiny synthetic artifacts. No real corpus, teacher generation, checkpoint, training run, upstream repository execution, or MI300X qualification has run. Native ROCm behavior, complete rollout orchestration, long-context performance, and model-quality gains remain unvalidated.
 
 This package consumes explicitly supplied open artifacts and student experience only. It does not create a cloud VM, paid API call, external teacher, or training launch.
 
@@ -54,6 +54,10 @@ Adapters read explicitly supplied pinned local JSONL files. They do not silently
 | `policy.py` | Strict recipe, cell semantics, scheduling, constrained selection, support sets. |
 | `schemas.py` | Validated task/decision/trajectory/counterfactual/control records and JSON reconstruction. |
 | `sources.py` | Explicit local source adapters and privileged-field-safe solver views. |
+| `named_sources.py` | Named Updesh/Aya/BPCC/xLAM/Nemotron/Dolci/repository adapters with revalidation markers. |
+| `repo_runtime.py` | Optional upstream SWE-bench execution adapter, patch/test-poisoning admission, strong verdicts and replay protocol. |
+| `driver.py` | Resumable bounded RFT/RL phase state, domain-balanced fresh selection and durable-update ledgers. |
+| `campaign_runtime.py` | Native multi-update Spark RFT path with injected fresh-rollout RL; still unqualified. |
 | `repository_data.py` | Source-only patch controls, history-mining scans, native action/schema checks, turn-aligned retention, recovery masks, and repository diversity caps. |
 | `admission.py` | Mandatory executable controls, contamination exclusions, task/trajectory receipts. |
 | `objectives.py` | RLOO/centering, adaptive-length rewards, hardened clipped loss, forward-KL pilot helper. |
@@ -74,9 +78,9 @@ Adapters read explicitly supplied pinned local JSONL files. They do not silently
 
 ## Explicit non-goals and current limits
 
-- No real SWE/R2E Docker execution or clean-process repository verifier is implemented in this package yet. `LocalRepoEnvironment` is a **test fixture**, not a production sandbox.
+- `repo_runtime.py` adapts the upstream SWE-bench harness when installed, but no real SWE/R2E Docker execution has run here. `LocalRepoEnvironment` remains a **test fixture**, not a production sandbox.
 - The native entry points implement model/update mechanics and durable update-boundary checkpoints but have **not been run or qualified on MI300X**. Two-rank numerical parity, memory, sampler integration, exact resume, and wall-clock must be measured before use. A successful update does not print success without a durable model/optimizer/RNG artifact.
-- `campaign.py` prepares and validates evidence; it is not a finished autonomous seven-day scheduler. Qualification never launches training.
+- `driver.py` and `campaign_runtime.py` implement bounded multi-update orchestration, but the complete seven-day scheduler, production rollout workers and real evaluation are not validated. Qualification never launches training.
 - Current CRR helpers require exact alternative samples and complete independently measured continuations. They do not claim unique causal blame or unbiased better-branch CE.
 - All generated corpora, trajectories, configs, receipts, reports, and checkpoints must stay outside Git.
 - No H100 path is permitted. No native quality, throughput, or seven-day feasibility claim is made.
