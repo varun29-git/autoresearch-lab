@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import shutil
 import tarfile
 
 import boto3
@@ -51,12 +52,15 @@ def fetch() -> None:
         archive = target / "results.tar.gz"
         extracted = target / "results"
         if extracted.exists():
-            import shutil
             shutil.rmtree(extracted)
         if archive.exists() and archive.stat().st_size:
             try:
                 with tarfile.open(archive) as tar:
-                    tar.extractall(target, filter="data")
+                    for member in tar.getmembers():
+                        member_path = (target / member.name).resolve()
+                        if target.resolve() not in member_path.parents:
+                            raise tarfile.TarError(f"unsafe path: {member.name}")
+                    tar.extractall(target)
             except (tarfile.TarError, TypeError) as error:
                 print(f"{tag}: results.tar.gz not extractable yet ({error})")
 
