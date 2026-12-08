@@ -17,8 +17,13 @@ REPO_DIR="${REPO_DIR:-$WORKDIR/repo}"
 
 mkdir -p "$REPO_DIR"
 if [[ ! -f "$REPO_DIR/terminus_1_1/run_mi300x.sh" ]]; then
-  echo "[bootstrap] fetching $CODE_S3"
-  aws s3 cp "$CODE_S3" "$WORKDIR/code.tar.gz"
+  if [[ -n "${CODE_URL:-}" ]]; then
+    echo "[bootstrap] fetching presigned code URL"
+    curl -fSL --retry 4 -o "$WORKDIR/code.tar.gz" "$CODE_URL"
+  else
+    echo "[bootstrap] fetching $CODE_S3"
+    aws s3 cp "$CODE_S3" "$WORKDIR/code.tar.gz"
+  fi
   tar -xzf "$WORKDIR/code.tar.gz" -C "$REPO_DIR"
 fi
 
