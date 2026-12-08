@@ -52,6 +52,8 @@ export AITER_JIT_DIR="$WORKDIR/runtime/cache/aiter"
 export TRITON_CACHE_DIR="$WORKDIR/runtime/cache/triton"
 export AWS_DEFAULT_REGION=us-east-1
 export INDIC_LIMIT="${INDIC_LIMIT:-0}"
+export ANTIDOOM_VLLM_EAGER=0
+export ANTIDOOM_VLLM_ATTN_BACKEND=TRITON_ATTN
 
 # Refresh the host repo with the current benchmark code.
 python -m pip install -q boto3
@@ -109,7 +111,7 @@ for mode in high off; do
       --model "$MODEL" --out-dir "$BENCH_ROOT/$mode" --suites "$SUITES" \
       --cache-dir "$BENCH_ROOT/cache" --workdir "$WORKDIR" \
       --ifbench-root "$WORKDIR/IFBench" --shard "$shard" --shards 2 \
-      --thinking "$mode" &
+      --thinking "$mode" --gpu-mem 0.92 --seqs 512 &
   done
   wait
   python -m spark_cpt.antidoom_v3_confirm merge \
