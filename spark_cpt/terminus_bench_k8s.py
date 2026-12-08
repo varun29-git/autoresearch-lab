@@ -104,7 +104,8 @@ python -m spark_cpt.antidoom_v3_confirm warm \
 for mode in high off; do
   if [ "$mode" = "high" ]; then SUITES="__SUITES_HIGH__"; else SUITES="__SUITES_OFF__"; fi
   for shard in 0 1; do
-    python -m spark_cpt.antidoom_v3_confirm run \
+    HIP_VISIBLE_DEVICES="$shard" CUDA_VISIBLE_DEVICES="$shard" \
+      python -m spark_cpt.antidoom_v3_confirm run \
       --model "$MODEL" --out-dir "$BENCH_ROOT/$mode" --suites "$SUITES" \
       --cache-dir "$BENCH_ROOT/cache" --workdir "$WORKDIR" \
       --ifbench-root "$WORKDIR/IFBench" --shard "$shard" --shards 2 \
