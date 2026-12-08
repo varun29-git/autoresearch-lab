@@ -64,6 +64,11 @@ fi
 export MODEL
 echo "benchmark model: $MODEL"
 mkdir -p "$BENCH_ROOT/high" "$BENCH_ROOT/off" "$BENCH_ROOT/cache"
+# Reuse the AntiDoom confirmation results for the suites it already ran.
+if [ -d "$WORKDIR/confirm_results" ]; then
+  cp -n "$WORKDIR/confirm_results"/*.json "$BENCH_ROOT/high/" 2>/dev/null || true
+  echo "reused AntiDoom confirmation results for the high mode"
+fi
 
 python -m spark_cpt.antidoom_v3_confirm warm \
   --suites "__SUITES_HIGH__" --cache-dir "$BENCH_ROOT/cache" \
