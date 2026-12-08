@@ -15,8 +15,8 @@ def record(ident="math/a"):
 
 
 def config(campaign_id="campaign"):
-    return dict(init="init", weights="weights", tokenizer="tokenizer",
-                output="output", context=32768, peak_lr=5e-7,
+    return dict(execution=dict(init="init", weights="weights", tokenizer="tokenizer",
+                               output="output", context=32768, peak_lr=5e-7),
                 campaign_id=campaign_id, config_sha256="config",
                 pinned_files={})
 

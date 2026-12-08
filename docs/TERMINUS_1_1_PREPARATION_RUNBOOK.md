@@ -13,6 +13,26 @@ A missing receipt is a stop, not a zero.
 
 ---
 
+## One-command host run
+
+On the 2×MI300X host, with the repository checked out and the ROCm Python
+environment available:
+
+```bash
+WORKDIR=/data/terminus11 bash terminus_1_1/run_mi300x.sh
+```
+
+This downloads the release checkpoint, converts it to `parent.pt`, stages a
+440-record admitted pilot from the rendered S3 rows, prepares the campaign,
+runs the CPU preflight, runs the native qualification gate, and performs one
+bounded RFT update. It stops on any failed gate. The human still starts the
+host and authorizes the paid run.
+
+The individual tools are `terminus_1_1.convert_parent`,
+`terminus_1_1.stage_pilot`, `terminus_1_1.campaign`,
+`terminus_1_1.prepare_pilot`, `terminus_1_1.qualify_native` and
+`terminus_1_1.campaign_runtime`.
+
 ## 0. Preconditions
 
 The operator must supply, outside Git:

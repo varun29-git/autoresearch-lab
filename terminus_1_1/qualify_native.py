@@ -59,6 +59,14 @@ def _device_names(torch):
     return [torch.cuda.get_device_name(index) for index in range(torch.cuda.device_count())]
 
 
+def _execution(config):
+    """The flat execution block of a draft campaign config."""
+    execution = config.get("execution")
+    if not isinstance(execution, dict):
+        raise ValueError("campaign config lacks an execution block")
+    return execution
+
+
 def run(config_path, records_path, output):
     """Run the native qualification and write a receipt only on success."""
     import torch
@@ -69,7 +77,7 @@ def run(config_path, records_path, output):
 
     config = json.loads(Path(config_path).read_text())
     check_pinned(config)
-    args = build_args(config)
+    args = build_args(_execution(config))
     _require(torch.cuda.is_available(), "native qualification requires ROCm/MI300X")
     _require(torch.version.hip, "native qualification requires ROCm, not CUDA")
     _require(torch.cuda.device_count() == 2, "exactly two allocated MI300X GPUs required")
@@ -145,7 +153,7 @@ def validate(config_path, receipt_path):
 def dry_run(config_path, records_path):
     config = json.loads(Path(config_path).read_text())
     check_pinned(config)
-    args = build_args(config)
+    args = build_args(_execution(config))
     records = load_records(records_path)
     check_masks(records, args.pack_length)
     print(json.dumps(dict(valid=True, records=len(records),

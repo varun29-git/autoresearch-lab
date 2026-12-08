@@ -114,15 +114,20 @@ def build_record(row, source, context):
              "rendered row exceeds the reviewed context")
     _require(isinstance(spans, list) and spans,
              "rendered row needs assistant loss spans")
+    # The rendered row owns its actual language and effort; the manifest owns
+    # the domain and family. A source name such as ``en_math2high`` may still
+    # contain low-effort rows, so never overwrite a valid row mode.
+    lang = row.get("lang") if row.get("lang") in LANGS else source["lang"]
+    mode = row.get("mode") if row.get("mode") in MODES else source["mode"]
     record = dict(
         id=str(row.get("id") or ""),
         ids=[int(token) for token in ids],
         loss_spans=[[int(lo), int(hi)] for lo, hi in spans],
-        capability_cell=[source["domain"], source["lang"], source["mode"], source["family"]],
+        capability_cell=[source["domain"], lang, mode, source["family"]],
         source=source["name"],
         family=source["family"],
-        lang=source["lang"],
-        mode=source["mode"],
+        lang=lang,
+        mode=mode,
         domain=source["domain"],
     )
     _require(record["id"], "rendered row needs a stable id")
