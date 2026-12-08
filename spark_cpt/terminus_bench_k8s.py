@@ -188,7 +188,7 @@ def job_manifest(name=NAME, *, suites=SUITES, suites_off=SUITES_OFF,
                         ],
                         resources=dict(
                           requests={"amd.com/gpu": "2", "cpu": "8", "memory": "128Gi"},
-                          limits={"amd.com/gpu": "2", "cpu": "16", "memory": "192Gi"}),
+                          limits={"amd.com/gpu": "2", "cpu": "8", "memory": "192Gi"}),
                         volumeMounts=[dict(name="data", mountPath="/data"),
                                       dict(name="shm", mountPath="/dev/shm")],
                         securityContext=dict(allowPrivilegeEscalation=False,
