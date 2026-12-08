@@ -20,15 +20,15 @@ SUITES = ",".join((
     "math500", "gsm8k", "ifeval", "ifbench", "gpqa", "aime2026",
     "mmlu", "mmlu_pro",
     "milu_1_5", "bhashabench", "indic_mmlu_pro", "indic_arc_challenge",
-    "indic_gpqa", "indic_jee_bench", "indic_gsm8k", "indic_math_500",
+    "indic_jee_bench", "indic_gsm8k", "indic_math_500",
     "indic_aime_2026", "indic_frontier_math", "indic_ifeval",
-    "indic_humaneval", "indic_mbpp", "wmt24pp", "in22_gen", "in22_conv",
+    "indic_humaneval", "indic_mbpp", "wmt24pp",
 ))
 # Hard suites are scored thinking-high only; non-thinking is not informative
 # for them and would roughly double the wall time.
 THINKING_ONLY = {
     "mmlu_pro", "gpqa", "aime2026",
-    "indic_gpqa", "indic_jee_bench", "indic_math_500",
+    "indic_jee_bench", "indic_math_500",
     "indic_aime_2026", "indic_frontier_math",
 }
 SUITES_HIGH = SUITES
@@ -55,6 +55,7 @@ export INDIC_LIMIT="${INDIC_LIMIT:-200}"
 
 # Refresh the host repo with the current benchmark code.
 python -m pip install -q boto3
+python -m pip install -q --no-deps --no-build-isolation -e "$WORKDIR/Spark-plugin"
 python - <<'PY'
 import os, boto3
 prefix = os.environ["S3_PREFIX"].removeprefix("s3://")
@@ -63,6 +64,19 @@ boto3.client("s3").download_file(bucket, key + "/code.tar.gz",
                                  os.environ["WORKDIR"] + "/bench-code.tar.gz")
 PY
 tar -xzf "$WORKDIR/bench-code.tar.gz" -C "$WORKDIR/repo"
+
+# Gated Indic datasets need the evaluation HF token.
+python - <<'PY'
+import boto3, os
+try:
+    token = boto3.client("s3").get_object(
+        Bucket="sias-indic-pipeline", Key="scratch/eval-hf-token")["Body"].read().decode().strip()
+    with open(os.environ["WORKDIR"] + "/hf_token", "w") as handle:
+        handle.write(token)
+except Exception:
+    pass
+PY
+if [ -s "$WORKDIR/hf_token" ]; then export HF_TOKEN="$(cat "$WORKDIR/hf_token")"; fi
 
 MODEL="${BENCH_MODEL:-}"
 if [ -z "$MODEL" ]; then
