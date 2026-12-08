@@ -33,6 +33,12 @@ export OPENBLAS_NUM_THREADS=1
 
 mkdir -p "$WORKDIR/logs"
 
+if [[ ! -x "$PY" ]]; then
+  echo "[0/8] create environment"
+  WORKDIR="$WORKDIR" bash "$REPO_DIR/terminus_1_1/setup_mi300x.sh"
+  PY="$WORKDIR/venv/bin/python"
+fi
+
 echo "[1/8] environment"
 "$PY" -c "import torch; assert torch.version.hip, 'ROCm torch required'; assert torch.cuda.device_count()==2, 'exactly two MI300X required'; print('torch', torch.__version__, 'hip', torch.version.hip, 'gpus', torch.cuda.device_count())"
 
