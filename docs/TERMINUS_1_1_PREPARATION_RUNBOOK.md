@@ -33,6 +33,26 @@ The individual tools are `terminus_1_1.convert_parent`,
 `terminus_1_1.prepare_pilot`, `terminus_1_1.qualify_native` and
 `terminus_1_1.campaign_runtime`.
 
+If the host does not already have the repository, package the code (no data,
+checkpoints, caches or artifacts) and bootstrap:
+
+```bash
+# workstation
+UPLOAD=1 bash terminus_1_1/package_code.sh
+
+# host
+WORKDIR=/data/terminus11 bash terminus_1_1/bootstrap_host.sh
+```
+
+For a larger first signal, preserve the domain mix with `SCALE`:
+
+```bash
+SCALE=2.5 BATCH_RECORDS=8 MAX_RFT_UPDATES=4 \
+  WORKDIR=/data/terminus11 bash terminus_1_1/run_mi300x.sh
+```
+
+That stages about 1,100 admitted records and performs four bounded updates.
+
 ## 0. Preconditions
 
 The operator must supply, outside Git:
