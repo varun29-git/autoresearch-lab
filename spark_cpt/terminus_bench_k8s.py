@@ -77,6 +77,12 @@ for mode in high off; do
     --suites "$SUITES" --shards 2 --thinking "$mode"
 done
 
+# Phase 2: English code and tool use through chat_eval's vLLM path.
+export EVAL_VLLM_LEN=16384 EVAL_VLLM_WAVE=64 EVAL_CONTEXT=16384
+python -m spark_cpt.chat_eval --model "$MODEL" --name terminus \
+  --tasks humaneval,mbpp,bfcl_simple --engine vllm \
+  --out "$BENCH_ROOT/chat" || true
+
 python - <<'PY'
 import json, os
 from pathlib import Path
