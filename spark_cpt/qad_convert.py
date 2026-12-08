@@ -74,6 +74,16 @@ def main():
         for path in model.iterdir():os.symlink(path,view/path.name)
         (view/'tokenizer.json').unlink()
         os.symlink(packed_tokenizer(model),view/'tokenizer.json')
+        # The repaired export records a transformers-5 backend name that the
+        # pinned 4.57 converter does not know. The temporary view is not the
+        # teacher, so point it at the standard fast tokenizer over tokenizer.json.
+        tokenizer_config=view/'tokenizer_config.json'
+        if tokenizer_config.exists():
+            document=json.loads(tokenizer_config.read_text())
+            if document.get('tokenizer_class') not in (None,'PreTrainedTokenizerFast'):
+                document['tokenizer_class']='PreTrainedTokenizerFast'
+                tokenizer_config.unlink()
+                tokenizer_config.write_text(json.dumps(document))
         sys.argv[1]=str(view)
         from conversion.base import TextModel
         original=TextModel.get_vocab_base_pre

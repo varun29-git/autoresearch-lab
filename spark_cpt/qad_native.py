@@ -4,6 +4,7 @@ This is an INT2-specific adapter, not a second GGUF implementation. Encoding,
 metadata serialization and independent decoding use llama.cpp's own gguf-py.
 """
 import importlib
+import json
 from pathlib import Path
 import subprocess
 import sys
