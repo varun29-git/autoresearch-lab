@@ -1,9 +1,9 @@
 """Render the Terminus benchmark job that runs after the AntiDoom v3 job.
 
-The job waits for the AntiDoom confirmation summary on the shared host path,
-then runs the full English + Indic matrix in thinking-high and non-thinking
-modes on the same 2x MI300X node. It never provisions hardware and never
-trains. Apply the manifest with kubectl; this module only writes files.
+The job is created suspended. A local watcher unsuspends it when AntiDoom
+completes or fails. The main container uses the AntiDoom-selected checkpoint
+when it exists, otherwise the previous successful release checkpoint. It runs
+the English + Indic matrix on the same 2x MI300X node and never trains.
 """
 from __future__ import annotations
 
@@ -18,24 +18,21 @@ BENCH_ROOT = "/data/terminus_bench_20261209"
 S3_PREFIX = "s3://sias-indic-pipeline/scratch/terminus-bench-20261209"
 SUITES = ",".join((
     "math500", "gsm8k", "ifeval", "ifbench", "gpqa", "aime2026",
+    "mmlu", "mmlu_pro", "livecodebench",
     "milu_1_5", "bhashabench", "indic_mmlu_pro", "indic_arc_challenge",
     "indic_gpqa", "indic_jee_bench", "indic_gsm8k", "indic_math_500",
     "indic_aime_2026", "indic_frontier_math", "indic_ifeval",
     "indic_humaneval", "indic_mbpp", "wmt24pp", "in22_gen", "in22_conv",
 ))
-
-WAIT = r'''
-set -eu
-for i in $(seq 1 720); do
-  if [ -f "$ANTIDOOM_WORKDIR/CONFIRM_SUMMARY.json" ]; then
-    echo "antidoom confirmation present"
-    exit 0
-  fi
-  sleep 60
-done
-echo "timed out waiting for antidoom confirmation" >&2
-exit 1
-'''
+# Hard suites are scored thinking-high only; non-thinking is not informative
+# for them and would roughly double the wall time.
+THINKING_ONLY = {
+    "mmlu_pro", "livecodebench", "gpqa", "aime2026",
+    "indic_gpqa", "indic_jee_bench", "indic_math_500",
+    "indic_aime_2026", "indic_frontier_math",
+}
+SUITES_HIGH = SUITES
+SUITES_OFF = ",".join(s for s in SUITES.split(",") if s not in THINKING_ONLY)
 
 RUN = r'''
 set -euo pipefail
@@ -54,16 +51,26 @@ export AITER_MAX_JOBS=8
 export AITER_JIT_DIR="$WORKDIR/runtime/cache/aiter"
 export TRITON_CACHE_DIR="$WORKDIR/runtime/cache/triton"
 export AWS_DEFAULT_REGION=us-east-1
+export INDIC_LIMIT="${INDIC_LIMIT:-200}"
 
-MODEL=$(python -c "import json; print(json.load(open('$WORKDIR/SELECTED.json'))['selected']['model'])")
+MODEL=""
+if [ -f "$WORKDIR/SELECTED.json" ]; then
+  MODEL=$(python -c "import json; print(json.load(open('$WORKDIR/SELECTED.json'))['selected']['model'])" 2>/dev/null || true)
+fi
+if [ -z "$MODEL" ] || [ ! -d "$MODEL" ]; then
+  MODEL="$WORKDIR/base_model"
+  echo "falling back to the previous successful checkpoint: $MODEL"
+fi
+export MODEL
 echo "benchmark model: $MODEL"
 mkdir -p "$BENCH_ROOT/high" "$BENCH_ROOT/off" "$BENCH_ROOT/cache"
 
 python -m spark_cpt.antidoom_v3_confirm warm \
-  --suites "$SUITES" --cache-dir "$BENCH_ROOT/cache" \
+  --suites "__SUITES_HIGH__" --cache-dir "$BENCH_ROOT/cache" \
   --workdir "$WORKDIR" --ifbench-root "$WORKDIR/IFBench"
 
 for mode in high off; do
+  if [ "$mode" = "high" ]; then SUITES="__SUITES_HIGH__"; else SUITES="__SUITES_OFF__"; fi
   for shard in 0 1; do
     python -m spark_cpt.antidoom_v3_confirm run \
       --model "$MODEL" --out-dir "$BENCH_ROOT/$mode" --suites "$SUITES" \
@@ -100,13 +107,14 @@ echo "benchmark complete"
 '''
 
 
-def job_manifest(name=NAME, *, suites=SUITES, bench_root=BENCH_ROOT,
-                 antidoom_workdir=ANTIDOOM_WORKDIR, s3_prefix=S3_PREFIX):
-    run = (RUN.replace("$SUITES", suites)
+def job_manifest(name=NAME, *, suites=SUITES, suites_off=SUITES_OFF,
+                 bench_root=BENCH_ROOT, antidoom_workdir=ANTIDOOM_WORKDIR,
+                 s3_prefix=S3_PREFIX, indic_limit=200):
+    run = (RUN.replace("__SUITES_HIGH__", suites)
+              .replace("__SUITES_OFF__", suites_off)
               .replace("$BENCH_ROOT", bench_root)
               .replace("$ANTIDOOM_WORKDIR", antidoom_workdir)
               .replace("$S3_PREFIX", s3_prefix))
-    wait = WAIT.replace("$ANTIDOOM_WORKDIR", antidoom_workdir)
     return dict(
         apiVersion="batch/v1", kind="Job",
         metadata=dict(name=name, namespace="sias",
@@ -117,11 +125,6 @@ def job_manifest(name=NAME, *, suites=SUITES, bench_root=BENCH_ROOT,
                     spec=dict(restartPolicy="Never", automountServiceAccountToken=False,
                       nodeSelector={"kubernetes.io/hostname": "kube-gpu"},
                       terminationGracePeriodSeconds=900,
-                      initContainers=[dict(
-                        name="wait-antidoom", image=IMAGE,
-                        command=["sh", "-c", wait],
-                        env=[dict(name="ANTIDOOM_WORKDIR", value=antidoom_workdir)],
-                        volumeMounts=[dict(name="data", mountPath="/data")])],
                       containers=[dict(
                         name="bench", image=IMAGE, imagePullPolicy="IfNotPresent",
                         command=["bash", "-eu", "-o", "pipefail", "-c", run],
@@ -130,6 +133,7 @@ def job_manifest(name=NAME, *, suites=SUITES, bench_root=BENCH_ROOT,
                           dict(name="BENCH_ROOT", value=bench_root),
                           dict(name="SUITES", value=suites),
                           dict(name="S3_PREFIX", value=s3_prefix),
+                          dict(name="INDIC_LIMIT", value=str(indic_limit)),
                           dict(name="AWS_ACCESS_KEY_ID", valueFrom=dict(secretKeyRef=dict(
                             name="translation-aws", key="access_key_id"))),
                           dict(name="AWS_SECRET_ACCESS_KEY", valueFrom=dict(secretKeyRef=dict(
@@ -153,17 +157,22 @@ def main(argv=None):
     parser.add_argument("--output", required=True)
     parser.add_argument("--name", default=NAME)
     parser.add_argument("--suites", default=SUITES)
+    parser.add_argument("--suites-off", default=SUITES_OFF)
     parser.add_argument("--bench-root", default=BENCH_ROOT)
     parser.add_argument("--antidoom-workdir", default=ANTIDOOM_WORKDIR)
     parser.add_argument("--s3-prefix", default=S3_PREFIX)
+    parser.add_argument("--indic-limit", type=int, default=200)
     args = parser.parse_args(argv)
     manifest = job_manifest(args.name, suites=args.suites,
+                            suites_off=args.suites_off,
                             bench_root=args.bench_root,
                             antidoom_workdir=args.antidoom_workdir,
-                            s3_prefix=args.s3_prefix)
+                            s3_prefix=args.s3_prefix,
+                            indic_limit=args.indic_limit)
     Path(args.output).write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(dict(manifest=str(args.output), name=args.name,
-                          suites=len(args.suites.split(",")))))
+                          suites_high=len(args.suites.split(",")),
+                          suites_off=len(args.suites_off.split(",")))))
     return 0
 
 

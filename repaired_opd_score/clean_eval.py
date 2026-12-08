@@ -40,10 +40,12 @@ def prompt_messages(task: str, row: dict[str, Any]) -> list[dict[str, str]]:
         content = question + "\nGive the final answer as a number on the last line."
     elif task in ("ifbench", "ifeval"):
         content = str(row["prompt"])
-    elif task == "gpqa":
+    elif task in ("gpqa", "mmlu", "mmlu_pro"):
         content = str(row["problem"]).strip() + "\nGive the letter of the correct choice, and put that letter in \\boxed{}."
     elif task == "aime2026":
         content = str(row["problem"]).strip() + "\nPut the final answer in \\boxed{}."
+    elif task == "livecodebench":
+        content = str(row["problem"]).strip() + "\nGive the final code in one ```python block."
     else:
         raise ProtocolError(f"unknown task: {task}")
     return [{"role": "user", "content": content}]
@@ -68,6 +70,29 @@ def load_rows(task: str, limit: int | None = None) -> list[dict[str, Any]]:
             rows.append(dict(row, answer=boxed[-1].upper() if boxed else None))
     elif task == "aime2026":
         rows = list(load_dataset("math-ai/aime26", split="train"))
+    elif task == "mmlu":
+        raw = list(load_dataset("cais/mmlu", "all", split="test"))
+        rows = []
+        for row in raw:
+            choices = row["choices"]
+            body = str(row["question"]).strip() + "\n" + "\n".join(
+                f"{'ABCD'[i]}. {choice}" for i, choice in enumerate(choices))
+            rows.append(dict(row, problem=body, answer="ABCD"[int(row["answer"])]))
+    elif task == "mmlu_pro":
+        raw = list(load_dataset("TIGER-Lab/MMLU-Pro", split="test"))
+        rows = []
+        for row in raw:
+            options = row["options"]
+            body = str(row["question"]).strip() + "\n" + "\n".join(
+                f"{'ABCDEFGHIJ'[i]}. {option}" for i, option in enumerate(options))
+            rows.append(dict(row, problem=body, answer=str(row["answer"]).strip().upper()))
+    elif task == "livecodebench":
+        raw = list(load_dataset("livecodebench/code_generation_lite", split="test"))
+        rows = []
+        for row in raw:
+            tests = json.loads(row["test"]) if isinstance(row["test"], str) else row["test"]
+            rows.append(dict(row, problem=str(row["question_content"]).strip(),
+                             tests=tests, starter_code=row.get("starter_code") or ""))
     else:
         raise ProtocolError(f"unknown task: {task}")
     if limit is not None:
@@ -203,6 +228,35 @@ def make_aime_scorer() -> Callable[[str, dict[str, Any]], dict[str, bool]]:
     return score
 
 
+def make_letter_scorer() -> Callable[[str, dict[str, Any]], dict[str, bool]]:
+    def score(text: str, row: dict[str, Any]) -> dict[str, bool]:
+        body = answer_text(text)
+        boxed = re.findall(r"\\boxed\{([A-Za-z])\}", body)
+        pred = boxed[-1].upper() if boxed else None
+        gold = str(row.get("answer") or "").strip().upper()
+        return {"correct": bool(gold and pred == gold)}
+
+    return score
+
+
+def make_livecodebench_scorer() -> Callable[[str, dict[str, Any]], dict[str, bool]]:
+    from spark_cpt.rl_code import extract_code, run_program
+
+    def score(text: str, row: dict[str, Any]) -> dict[str, bool]:
+        code = extract_code(text)
+        if not code:
+            return {"correct": False}
+        tests = row.get("tests") or {}
+        inputs = tests.get("inputs") or []
+        outputs = tests.get("outputs") or []
+        gold = {"tests": [{"input": i, "output": o}
+                          for i, o in zip(inputs, outputs)], "fn_name": None}
+        passed, total = run_program(code, gold)
+        return {"correct": bool(total and passed == total)}
+
+    return score
+
+
 SCORERS = {
     "math500": make_math_scorer,
     "gsm8k": make_gsm_scorer,
@@ -210,6 +264,9 @@ SCORERS = {
     "ifeval": make_ifeval_scorer,
     "gpqa": make_gpqa_scorer,
     "aime2026": make_aime_scorer,
+    "mmlu": make_letter_scorer,
+    "mmlu_pro": make_letter_scorer,
+    "livecodebench": make_livecodebench_scorer,
 }
 
 

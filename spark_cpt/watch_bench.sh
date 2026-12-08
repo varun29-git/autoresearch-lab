@@ -20,15 +20,11 @@ while true; do
     -o jsonpath='{.status.conditions[?(@.type=="Complete")].status}' 2>/dev/null || true)
   failed=$(kubectl get job "$ANTIDOOM_JOB" -n "$NAMESPACE" \
     -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' 2>/dev/null || true)
-  if [[ "$complete" == "True" ]]; then
+  if [[ "$complete" == "True" || "$failed" == "True" ]]; then
     kubectl patch job "$BENCH_JOB" -n "$NAMESPACE" --type merge \
       -p '{"spec":{"suspend":false}}'
-    echo "unsuspended $BENCH_JOB"
+    echo "unsuspended $BENCH_JOB (antidoom complete=$complete failed=$failed)"
     exit 0
-  fi
-  if [[ "$failed" == "True" ]]; then
-    echo "antidoom job failed; benchmark job remains suspended" >&2
-    exit 1
   fi
   sleep 60
 done

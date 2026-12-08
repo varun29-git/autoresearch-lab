@@ -33,6 +33,9 @@ SUITE_SPECS: dict[str, dict[str, Any]] = {
     "ifbench": {"family": "en", "cap": 16384, "limit": None},
     "gpqa": {"family": "en", "cap": 32768, "limit": None},
     "aime2026": {"family": "en", "cap": 32768, "limit": None},
+    "mmlu": {"family": "en", "cap": 16384, "limit": None},
+    "mmlu_pro": {"family": "en", "cap": 32768, "limit": None},
+    "livecodebench": {"family": "en", "cap": 32768, "limit": None},
     # Indic clean suite
     "milu_1_5": {"family": "indic", "cap": 16384, "limit": None, "langs": INDIC_LANGS},
     "bhashabench": {"family": "indic", "cap": 16384, "limit": 500, "langs": INDIC_LANGS},
@@ -78,10 +81,13 @@ def load_suite_rows(
     if suite not in SUITE_SPECS:
         raise ValueError(f"unknown confirmation suite: {suite}")
     spec = SUITE_SPECS[suite]
+    limit = spec["limit"]
+    if limit is None and os.environ.get("INDIC_LIMIT"):
+        limit = int(os.environ["INDIC_LIMIT"])
     clean_eval, clean_indic = _import_clean_modules(workdir, ifbench_root)
 
     if spec["family"] == "en":
-        raw_rows = clean_eval.load_rows(suite, spec["limit"])
+        raw_rows = clean_eval.load_rows(suite, limit)
         out = []
         for i, r in enumerate(raw_rows):
             msg = clean_eval.prompt_messages(suite, r)[0]["content"]
@@ -97,7 +103,7 @@ def load_suite_rows(
 
     out = []
     for code in spec["langs"]:
-        rows = clean_indic.TASK_LOADERS[suite](code, spec["limit"])
+        rows = clean_indic.TASK_LOADERS[suite](code, limit)
         for r in rows:
             out.append({
                 "suite": suite,
