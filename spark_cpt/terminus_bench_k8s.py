@@ -51,7 +51,7 @@ export AITER_MAX_JOBS=8
 export AITER_JIT_DIR="$WORKDIR/runtime/cache/aiter"
 export TRITON_CACHE_DIR="$WORKDIR/runtime/cache/triton"
 export AWS_DEFAULT_REGION=us-east-1
-export INDIC_LIMIT="${INDIC_LIMIT:-200}"
+export INDIC_LIMIT="${INDIC_LIMIT:-0}"
 
 # Refresh the host repo with the current benchmark code.
 python -m pip install -q boto3
@@ -152,7 +152,7 @@ echo "benchmark complete"
 
 def job_manifest(name=NAME, *, suites=SUITES, suites_off=SUITES_OFF,
                  bench_root=BENCH_ROOT, antidoom_workdir=ANTIDOOM_WORKDIR,
-                 s3_prefix=S3_PREFIX, indic_limit=200,
+                 s3_prefix=S3_PREFIX, indic_limit=0,
                  model=ANTIDOOM_WORKDIR + "/base_model"):
     run = (RUN.replace("__SUITES_HIGH__", suites)
               .replace("__SUITES_OFF__", suites_off)
@@ -206,7 +206,7 @@ def main(argv=None):
     parser.add_argument("--bench-root", default=BENCH_ROOT)
     parser.add_argument("--antidoom-workdir", default=ANTIDOOM_WORKDIR)
     parser.add_argument("--s3-prefix", default=S3_PREFIX)
-    parser.add_argument("--indic-limit", type=int, default=200)
+    parser.add_argument("--indic-limit", type=int, default=0)
     parser.add_argument("--model", default=ANTIDOOM_WORKDIR + "/base_model")
     args = parser.parse_args(argv)
     manifest = job_manifest(args.name, suites=args.suites,
