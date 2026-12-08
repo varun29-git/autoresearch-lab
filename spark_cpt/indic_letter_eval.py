@@ -30,7 +30,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 LANGS = ["en", "hi", "bn", "ta", "te", "mr", "gu", "kn"]
 OURS = ["hi", "bn", "ta", "te", "kn", "mr", "gu"]
 TASKS = ["milu", "mmlu_indic", "arc_indic", "belebele_indic", "mmlu_pro_indic", "bhashabench"]
-THINK_TASKS = ["mmlu_indic", "mmlu_pro_indic"]
+THINK_TASKS = ["milu", "mmlu_indic", "arc_indic", "belebele_indic", "mmlu_pro_indic", "bhashabench"]
 BOS = 0
 ASK = "\nGive the letter of the correct choice, and put that letter in \\boxed{}."
 BOXED_LETTER = re.compile(r"\\boxed\{[^}]*([A-J])[^}]*\}")

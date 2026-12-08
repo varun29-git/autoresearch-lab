@@ -44,12 +44,13 @@ def run_mmlu():
         "--model", str(MODEL),
         "--scripts", str(WORK / "indic_scripts"),
         "--out", str(out),
-        "--thinking",
         "--engine", "vllm",
         "--only", tasks,
         "--langs", os.environ["EVAL_LANGS"],
         "--name", os.environ["EVAL_MODEL_NAME"],
     ]
+    if os.environ.get("EVAL_MMLU_THINKING", "1") != "0":
+        sys.argv.append("--thinking")
     indic_letter_eval.main()
     return out
 
@@ -124,6 +125,13 @@ def run_clean_bfcl():
     return _out()
 
 
+def run_clean_indic_suite():
+    import run_clean_indic_suite as dispatcher
+
+    dispatcher.main()
+    return _out()
+
+
 SUITES = {
     "mmlu": run_mmlu,
     "gsm": run_chat,
@@ -134,6 +142,7 @@ SUITES = {
     "bfcl_extra": run_bfcl_extra,
     "clean": run_clean,
     "clean_indic": run_clean_indic,
+    "clean_indic_suite": run_clean_indic_suite,
     "clean_bfcl": run_clean_bfcl,
 }
 
@@ -141,13 +150,13 @@ SUITES = {
 def _validate(suite: str, out: Path) -> None:
     """Reject empty or partial suites before writing any completion receipt."""
     required = []
-    if suite in ("math_sample", "ifbench_diag", "bfcl_extra", "clean", "clean_indic", "clean_bfcl"):
+    if suite in ("math_sample", "ifbench_diag", "bfcl_extra", "clean", "clean_indic", "clean_indic_suite", "clean_bfcl"):
         required = ["final.json"]
         if suite == "clean":
             data = json.loads((out / "final.json").read_text())
             if not data.get("summary", {}).get("n_generations"):
                 raise RuntimeError("clean suite produced zero generations")
-        if suite == "clean_indic":
+        if suite in ("clean_indic", "clean_indic_suite"):
             data = json.loads((out / "final.json").read_text())
             requested = set(os.environ.get("EVAL_LANGS", "").split(","))
             actual = set(data.get("summary", {}).get("cells", {}))
@@ -157,8 +166,8 @@ def _validate(suite: str, out: Path) -> None:
         required = ["final.json"]
     elif suite == "mmlu":
         tasks = [x for x in os.environ.get("EVAL_MMLU_TASKS", "mmlu_indic,mmlu_pro_indic").split(",") if x]
-        required = [f"{task}_think.json" for task in tasks
-                    if task in ("mmlu_indic", "mmlu_pro_indic")]
+        suffix = "_think" if os.environ.get("EVAL_MMLU_THINKING", "1") != "0" else ""
+        required = [f"{task}{suffix}.json" for task in tasks]
     elif suite in ("gsm", "chat"):
         name = os.environ.get("EVAL_MODEL_NAME")
         if name:
@@ -182,10 +191,11 @@ def main():
     suite = os.environ["SUITE"]
     if suite not in SUITES:
         raise SystemExit(f"unknown suite: {suite}")
-    engine = _engine() if suite in ("mmlu", "gsm", "chat", "bfcl_extra", "clean_indic", "clean_bfcl") else None
+    engine = _engine() if suite in ("mmlu", "gsm", "chat", "bfcl_extra", "clean_indic", "clean_indic_suite", "clean_bfcl") else None
     tasks = os.environ.get("EVAL_MMLU_TASKS") or os.environ.get("EVAL_GSM_TASKS")
+    thinking = os.environ.get("EVAL_THINKING", "high")
     print(json.dumps({"suite": suite, "tag": os.environ.get("EVAL_TAG"),
-                      "engine": engine, "thinking": "high", "tasks": tasks}), flush=True)
+                      "engine": engine, "thinking": thinking, "tasks": tasks}), flush=True)
     result = SUITES[suite]()
     out = result if isinstance(result, Path) else _out()
     _validate(suite, out)
@@ -194,7 +204,7 @@ def main():
         "tag": os.environ.get("EVAL_TAG"),
         "model": os.environ.get("EVAL_MODEL_S3"),
         "model_sha256": os.environ.get("EVAL_MODEL_SHA256"),
-        "thinking": "high",
+        "thinking": thinking,
         "engine": "vllm",
         "engine_config": engine or json.loads((WORK / "engine_config.json").read_text()),
         "langs": os.environ.get("EVAL_LANGS"),

@@ -131,6 +131,8 @@ def specifications():
 def engine_config(context: int) -> dict:
     config = json.loads((ROOT / "math500_turbo" / "engine_config.json").read_text())
     if context <= CONTEXT_SHORT:
+        if context < CONTEXT_SHORT:
+            config.update(max_model_len=context, max_num_batched_tokens=context)
         return config
     config.update(max_model_len=context, max_num_batched_tokens=context,
                   max_num_seqs=64, gpu_memory_utilization=0.90)
@@ -149,6 +151,8 @@ CODE_FILES = (
     ("repaired_opd_score/run_clean.py", "run_clean.py"),
     ("repaired_opd_score/clean_indic.py", "clean_indic.py"),
     ("repaired_opd_score/run_clean_indic.py", "run_clean_indic.py"),
+    ("repaired_opd_score/clean_indic_suite.py", "clean_indic_suite.py"),
+    ("repaired_opd_score/run_clean_indic_suite.py", "run_clean_indic_suite.py"),
     ("repaired_opd_score/official_bfcl.py", "official_bfcl.py"),
     ("repaired_opd_score/clean_bfcl.py", "clean_bfcl.py"),
     ("repaired_opd_score/run_clean_bfcl.py", "run_clean_bfcl.py"),
@@ -255,6 +259,7 @@ def render_runner(s3, s3src, spec, code_key, plugin_key, token_key):
         f"--dir=/root/w/model --out=model.safetensors "
         f"{shlex.quote(src_url(s3src, 'get_object', model['prefix'] + 'model.safetensors'))} || exit 1")
 
+    thinking = spec.get("thinking", "high")
     environment = [
         f"export SUITE={spec['suite']}",
         f"export EVAL_TAG={tag}",
@@ -265,16 +270,18 @@ def render_runner(s3, s3src, spec, code_key, plugin_key, token_key):
         f"export CHECKPOINT_S3=s3://{SRC_BUCKET}/{model['prefix']}",
         f"export CHECKPOINT_ETAG={model['sha']}",
         "export EXPECTED_UPDATE=1415",
-        "export EVAL_THINKING=high",
+        f"export EVAL_THINKING={thinking}",
         f"export EVAL_CONTEXT={context}",
         f"export EVAL_VLLM_LEN={context}",
         f"export EVAL_VLLM_WAVE={512 if context <= CONTEXT_SHORT else 64}",
         "export GSM_FINISH=0",
         "export GSM_N=1319",
-        f"export GSM_THINK_NEW={CONTEXT_SHORT}",
-        "export MMLU_REASONING=high",
-        f"export MMLU_THINK_NEW={CONTEXT_SHORT}",
-        f"export MMLU_VLLM_LEN={CONTEXT_SHORT}",
+        f"export GSM_THINK_NEW={context}",
+        f"export MMLU_REASONING={thinking}",
+        f"export EVAL_MMLU_THINKING={'1' if thinking == 'high' else '0'}",
+        f"export CLEAN_THINKING={'1' if thinking == 'high' else '0'}",
+        f"export MMLU_THINK_NEW={context}",
+        f"export MMLU_VLLM_LEN={context}",
         f"export MMLU_VLLM_WAVE={512 if context <= CONTEXT_SHORT else 64}",
     ]
     if spec.get("langs"):
@@ -378,7 +385,8 @@ def launch(spec, s3, s3src, ec2, code_key, plugin_key, token_key):
 
 
 def prepare(s3, s3src):
-    code_blobs = {context: code_tar(context) for context in (CONTEXT_SHORT, CONTEXT_MATH)}
+    contexts = (8192, CONTEXT_SHORT, CONTEXT_MATH)
+    code_blobs = {context: code_tar(context) for context in contexts}
     code_hashes = {context: hashlib.sha256(blob).hexdigest()
                    for context, blob in code_blobs.items()}
     for model in MODELS.values():
@@ -391,7 +399,7 @@ def prepare(s3, s3src):
     plugin_key = f"{OUT_PREFIX}/spark-plugin.tgz"
     s3.put_object(Bucket=BUCKET, Key=plugin_key, Body=plugin)
     code_keys = {}
-    for context in (CONTEXT_SHORT, CONTEXT_MATH):
+    for context in contexts:
         key = f"{OUT_PREFIX}/code-{code_hashes[context][:16]}-{context}.tar.gz"
         s3.put_object(Bucket=BUCKET, Key=key, Body=code_blobs[context])
         code_keys[context] = key
