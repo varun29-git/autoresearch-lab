@@ -18,7 +18,7 @@ BENCH_ROOT = "/data/terminus_bench_20261209"
 S3_PREFIX = "s3://sias-indic-pipeline/scratch/terminus-bench-20261209"
 SUITES = ",".join((
     "math500", "gsm8k", "ifeval", "ifbench", "gpqa", "aime2026",
-    "mmlu", "mmlu_pro", "livecodebench",
+    "mmlu", "mmlu_pro",
     "milu_1_5", "bhashabench", "indic_mmlu_pro", "indic_arc_challenge",
     "indic_gpqa", "indic_jee_bench", "indic_gsm8k", "indic_math_500",
     "indic_aime_2026", "indic_frontier_math", "indic_ifeval",
@@ -27,7 +27,7 @@ SUITES = ",".join((
 # Hard suites are scored thinking-high only; non-thinking is not informative
 # for them and would roughly double the wall time.
 THINKING_ONLY = {
-    "mmlu_pro", "livecodebench", "gpqa", "aime2026",
+    "mmlu_pro", "gpqa", "aime2026",
     "indic_gpqa", "indic_jee_bench", "indic_math_500",
     "indic_aime_2026", "indic_frontier_math",
 }
@@ -52,6 +52,17 @@ export AITER_JIT_DIR="$WORKDIR/runtime/cache/aiter"
 export TRITON_CACHE_DIR="$WORKDIR/runtime/cache/triton"
 export AWS_DEFAULT_REGION=us-east-1
 export INDIC_LIMIT="${INDIC_LIMIT:-200}"
+
+# Refresh the host repo with the current benchmark code.
+python -m pip install -q boto3
+python - <<'PY'
+import os, boto3
+prefix = os.environ["S3_PREFIX"].removeprefix("s3://")
+bucket, _, key = prefix.partition("/")
+boto3.client("s3").download_file(bucket, key + "/code.tar.gz",
+                                 os.environ["WORKDIR"] + "/bench-code.tar.gz")
+PY
+tar -xzf "$WORKDIR/bench-code.tar.gz" -C "$WORKDIR/repo"
 
 MODEL="${BENCH_MODEL:-}"
 if [ -z "$MODEL" ]; then
@@ -109,7 +120,17 @@ for mode in ("high", "off"):
 (root / "SUMMARY.json").write_text(json.dumps(master, indent=2))
 PY
 
-aws s3 cp --recursive "$BENCH_ROOT" "$S3_PREFIX/results/" || true
+python - <<'PY'
+import os, boto3
+from pathlib import Path
+prefix = os.environ["S3_PREFIX"].removeprefix("s3://")
+bucket, _, key = prefix.partition("/")
+s3 = boto3.client("s3")
+root = Path(os.environ["BENCH_ROOT"])
+for path in root.rglob("*"):
+    if path.is_file():
+        s3.upload_file(str(path), bucket, key + "/results/" + str(path.relative_to(root)))
+PY
 echo "benchmark complete"
 '''
 

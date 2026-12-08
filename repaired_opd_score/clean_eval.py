@@ -69,7 +69,7 @@ def load_rows(task: str, limit: int | None = None) -> list[dict[str, Any]]:
             boxed = re.findall(r"\\boxed\{([A-Za-z])\}", str(row.get("solution") or ""))
             rows.append(dict(row, answer=boxed[-1].upper() if boxed else None))
     elif task == "aime2026":
-        rows = list(load_dataset("math-ai/aime26", split="train"))
+        rows = list(load_dataset("math-ai/aime26", split="test"))
     elif task == "mmlu":
         raw = list(load_dataset("cais/mmlu", "all", split="test"))
         rows = []
