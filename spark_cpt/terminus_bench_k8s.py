@@ -53,9 +53,11 @@ export TRITON_CACHE_DIR="$WORKDIR/runtime/cache/triton"
 export AWS_DEFAULT_REGION=us-east-1
 export INDIC_LIMIT="${INDIC_LIMIT:-200}"
 
-MODEL=""
-if [ -f "$WORKDIR/SELECTED.json" ]; then
-  MODEL=$(python -c "import json; print(json.load(open('$WORKDIR/SELECTED.json'))['selected']['model'])" 2>/dev/null || true)
+MODEL="${BENCH_MODEL:-}"
+if [ -z "$MODEL" ]; then
+  if [ -f "$WORKDIR/SELECTED.json" ]; then
+    MODEL=$(python -c "import json; print(json.load(open('$WORKDIR/SELECTED.json'))['selected']['model'])" 2>/dev/null || true)
+  fi
 fi
 if [ -z "$MODEL" ] || [ ! -d "$MODEL" ]; then
   MODEL="$WORKDIR/base_model"
@@ -114,7 +116,8 @@ echo "benchmark complete"
 
 def job_manifest(name=NAME, *, suites=SUITES, suites_off=SUITES_OFF,
                  bench_root=BENCH_ROOT, antidoom_workdir=ANTIDOOM_WORKDIR,
-                 s3_prefix=S3_PREFIX, indic_limit=200):
+                 s3_prefix=S3_PREFIX, indic_limit=200,
+                 model=ANTIDOOM_WORKDIR + "/base_model"):
     run = (RUN.replace("__SUITES_HIGH__", suites)
               .replace("__SUITES_OFF__", suites_off)
               .replace("$BENCH_ROOT", bench_root)
@@ -139,6 +142,7 @@ def job_manifest(name=NAME, *, suites=SUITES, suites_off=SUITES_OFF,
                           dict(name="SUITES", value=suites),
                           dict(name="S3_PREFIX", value=s3_prefix),
                           dict(name="INDIC_LIMIT", value=str(indic_limit)),
+                          dict(name="BENCH_MODEL", value=model),
                           dict(name="AWS_ACCESS_KEY_ID", valueFrom=dict(secretKeyRef=dict(
                             name="translation-aws", key="access_key_id"))),
                           dict(name="AWS_SECRET_ACCESS_KEY", valueFrom=dict(secretKeyRef=dict(
@@ -167,13 +171,15 @@ def main(argv=None):
     parser.add_argument("--antidoom-workdir", default=ANTIDOOM_WORKDIR)
     parser.add_argument("--s3-prefix", default=S3_PREFIX)
     parser.add_argument("--indic-limit", type=int, default=200)
+    parser.add_argument("--model", default=ANTIDOOM_WORKDIR + "/base_model")
     args = parser.parse_args(argv)
     manifest = job_manifest(args.name, suites=args.suites,
                             suites_off=args.suites_off,
                             bench_root=args.bench_root,
                             antidoom_workdir=args.antidoom_workdir,
                             s3_prefix=args.s3_prefix,
-                            indic_limit=args.indic_limit)
+                            indic_limit=args.indic_limit,
+                            model=args.model)
     Path(args.output).write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(dict(manifest=str(args.output), name=args.name,
                           suites_high=len(args.suites.split(",")),
