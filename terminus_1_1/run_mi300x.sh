@@ -22,6 +22,7 @@ PY="${PY:-$WORKDIR/venv/bin/python}"
 BUCKET="${BUCKET:-nemotron-training-data-us-east-1}"
 RELEASE_PREFIX="${RELEASE_PREFIX:-spark-cpt/antidoom-opd-20261206/release-format-20261206/model/}"
 PER_SOURCE="${PER_SOURCE:-0}"
+SCALE="${SCALE:-1}"
 MAX_RFT_UPDATES="${MAX_RFT_UPDATES:-1}"
 BATCH_RECORDS="${BATCH_RECORDS:-1}"
 CONTEXT="${CONTEXT:-32768}"
@@ -49,7 +50,8 @@ echo "[2/8] download and convert parent"
 
 echo "[3/8] stage pilot"
 "$PY" -m terminus_1_1.stage_pilot \
-  --bucket "$BUCKET" --output "$WORKDIR/pilot" --per-source "$PER_SOURCE"
+  --bucket "$BUCKET" --output "$WORKDIR/pilot" \
+  --per-source "$PER_SOURCE" --scale "$SCALE"
 
 echo "[4/8] prepare campaign config"
 "$PY" -m terminus_1_1.campaign prepare \

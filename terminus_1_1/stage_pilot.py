@@ -81,13 +81,15 @@ def _s3_lines(bucket, prefix, count):
     return lines
 
 
-def stage(sources, output, per_source=0, *, bucket=BUCKET, local_root=None):
+def stage(sources, output, per_source=0, *, scale=1.0, bucket=BUCKET, local_root=None):
+    if isinstance(scale, bool) or not isinstance(scale, (int, float)) or scale <= 0:
+        raise ValueError("scale must be a positive number")
     output = Path(output)
     rendered = output / "rendered"
     rendered.mkdir(parents=True, exist_ok=True)
     manifest_sources = []
     for name, domain, family, lang, mode, prefix, default_count in sources:
-        count = per_source or default_count
+        count = per_source or max(1, int(round(default_count * scale)))
         path = rendered / f"{name}.jsonl"
         if local_root:
             try:
@@ -117,11 +119,13 @@ def main(argv=None):
     parser.add_argument("--output", required=True)
     parser.add_argument("--per-source", type=int, default=0,
                         help="rows per source; 0 uses the pilot defaults")
+    parser.add_argument("--scale", type=float, default=1.0,
+                        help="multiply the default per-source counts, preserving the mix")
     parser.add_argument("--bucket", default=BUCKET)
     parser.add_argument("--local-root", help="local mirror of rendered/<source>.jsonl")
     args = parser.parse_args(argv)
     receipt = stage(PILOT_SOURCES, args.output, args.per_source,
-                    bucket=args.bucket, local_root=args.local_root)
+                    scale=args.scale, bucket=args.bucket, local_root=args.local_root)
     print(json.dumps(dict(admitted=receipt["admitted"],
                           record_count=receipt["record_count"],
                           domains=receipt["domains"],
