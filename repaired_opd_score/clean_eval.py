@@ -40,6 +40,10 @@ def prompt_messages(task: str, row: dict[str, Any]) -> list[dict[str, str]]:
         content = question + "\nGive the final answer as a number on the last line."
     elif task in ("ifbench", "ifeval"):
         content = str(row["prompt"])
+    elif task == "gpqa":
+        content = str(row["problem"]).strip() + "\nGive the letter of the correct choice, and put that letter in \\boxed{}."
+    elif task == "aime2026":
+        content = str(row["problem"]).strip() + "\nPut the final answer in \\boxed{}."
     else:
         raise ProtocolError(f"unknown task: {task}")
     return [{"role": "user", "content": content}]
@@ -56,6 +60,14 @@ def load_rows(task: str, limit: int | None = None) -> list[dict[str, Any]]:
         rows = list(load_dataset("allenai/IFBench_test", split="train"))
     elif task == "ifeval":
         rows = list(load_dataset("google/IFEval", split="train"))
+    elif task == "gpqa":
+        raw = list(load_dataset("hendrydong/gpqa_diamond_mc", split="test"))
+        rows = []
+        for row in raw:
+            boxed = re.findall(r"\\boxed\{([A-Za-z])\}", str(row.get("solution") or ""))
+            rows.append(dict(row, answer=boxed[-1].upper() if boxed else None))
+    elif task == "aime2026":
+        rows = list(load_dataset("math-ai/aime26", split="train"))
     else:
         raise ProtocolError(f"unknown task: {task}")
     if limit is not None:
@@ -171,11 +183,33 @@ def make_ifeval_scorer() -> Callable[[str, dict[str, Any]], dict[str, bool]]:
     return score
 
 
+def make_gpqa_scorer() -> Callable[[str, dict[str, Any]], dict[str, bool]]:
+    def score(text: str, row: dict[str, Any]) -> dict[str, bool]:
+        body = answer_text(text)
+        boxed = re.findall(r"\\boxed\{([A-Za-z])\}", body)
+        pred = boxed[-1].upper() if boxed else None
+        gold = str(row.get("answer") or "").strip().upper()
+        return {"correct": bool(gold and pred == gold)}
+
+    return score
+
+
+def make_aime_scorer() -> Callable[[str, dict[str, Any]], dict[str, bool]]:
+    def score(text: str, row: dict[str, Any]) -> dict[str, bool]:
+        pred = last_number(text)
+        gold = str(row.get("answer") or "").strip().replace(",", "")
+        return {"correct": pred is not None and pred == gold}
+
+    return score
+
+
 SCORERS = {
     "math500": make_math_scorer,
     "gsm8k": make_gsm_scorer,
     "ifbench": make_ifbench_scorer,
     "ifeval": make_ifeval_scorer,
+    "gpqa": make_gpqa_scorer,
+    "aime2026": make_aime_scorer,
 }
 
 

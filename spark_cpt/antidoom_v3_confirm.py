@@ -31,6 +31,8 @@ SUITE_SPECS: dict[str, dict[str, Any]] = {
     "gsm8k": {"family": "en", "cap": 16384, "limit": None},
     "ifeval": {"family": "en", "cap": 16384, "limit": None},
     "ifbench": {"family": "en", "cap": 16384, "limit": None},
+    "gpqa": {"family": "en", "cap": 32768, "limit": None},
+    "aime2026": {"family": "en", "cap": 32768, "limit": None},
     # Indic clean suite
     "milu_1_5": {"family": "indic", "cap": 16384, "limit": None, "langs": INDIC_LANGS},
     "bhashabench": {"family": "indic", "cap": 16384, "limit": 500, "langs": INDIC_LANGS},

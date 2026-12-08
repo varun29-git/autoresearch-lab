@@ -17,7 +17,7 @@ ANTIDOOM_WORKDIR = "/data/antidoom_v3_20261208"
 BENCH_ROOT = "/data/terminus_bench_20261209"
 S3_PREFIX = "s3://sias-indic-pipeline/scratch/terminus-bench-20261209"
 SUITES = ",".join((
-    "math500", "gsm8k", "ifeval", "ifbench",
+    "math500", "gsm8k", "ifeval", "ifbench", "gpqa", "aime2026",
     "milu_1_5", "bhashabench", "indic_mmlu_pro", "indic_arc_challenge",
     "indic_gpqa", "indic_jee_bench", "indic_gsm8k", "indic_math_500",
     "indic_aime_2026", "indic_frontier_math", "indic_ifeval",
