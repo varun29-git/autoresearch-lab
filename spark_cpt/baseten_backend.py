@@ -41,21 +41,21 @@ class BasetenSandbox:
         self._sandbox = None
 
     def start(self):
-        kwargs = {"name": self.config.name}
+        kwargs = {"name": self.config.name, "create_if_not_exists": True}
         if self.config.image:
             kwargs["image"] = self.config.image
-        if self.config.team:
-            kwargs["team"] = self.config.team
         self._sandbox = self._client.create(**kwargs)
         return self
 
     def exec(self, command: str, timeout_s: int | None = None) -> dict:
+        from datetime import timedelta
+
         if self._sandbox is None:
             self.start()
         result = self._sandbox.process.exec(
             command=command,
             wait_for_completion=True,
-            timeout=timeout_s or self.config.timeout_s,
+            timeout=timedelta(seconds=timeout_s or self.config.timeout_s),
         )
         return {
             "stdout": getattr(result, "stdout", ""),
@@ -66,17 +66,17 @@ class BasetenSandbox:
     def write_file(self, path: str, content: str) -> None:
         if self._sandbox is None:
             self.start()
-        self._sandbox.files.write(path=path, content=content)
+        self._sandbox.fs.write(path=path, content=content)
 
     def read_file(self, path: str) -> str:
         if self._sandbox is None:
             self.start()
-        return self._sandbox.files.read(path=path)
+        return self._sandbox.fs.read(path=path)
 
     def stop(self) -> None:
         if self._sandbox is not None:
             try:
-                self._sandbox.delete()
+                self._client.delete(name=self.config.name)
             finally:
                 self._sandbox = None
 
