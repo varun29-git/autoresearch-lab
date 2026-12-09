@@ -56,7 +56,7 @@ export ANTIDOOM_VLLM_EAGER=0
 export ANTIDOOM_VLLM_ATTN_BACKEND=TRITON_ATTN
 
 # Refresh the host repo with the current benchmark code.
-python -m pip install -q boto3
+python -m pip install -q boto3 math-verify
 python -m pip install -q --no-deps --no-build-isolation -e "$WORKDIR/Spark-plugin"
 python - <<'PY'
 import os, boto3

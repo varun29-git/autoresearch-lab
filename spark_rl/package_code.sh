@@ -11,7 +11,8 @@ tar -czf "$OUT" -C "$REPO_DIR" \
   spark_rl \
   spark_cpt \
   terminus \
-  agent_rl
+  agent_rl \
+  production
 
 ls -lh "$OUT"
 if [[ "${UPLOAD:-0}" == "1" ]]; then
