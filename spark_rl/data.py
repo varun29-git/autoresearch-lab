@@ -197,15 +197,37 @@ def extract_bodhan_agentic_items(row: dict) -> list[dict]:
 
 
 def normalize_antidoom_task_row(row: dict) -> dict | None:
-    """Reuse decontaminated rows from `antidoom_v3_20261208/tasks_20k.jsonl`."""
+    """Reuse decontaminated rows from `antidoom_v3_20261208/tasks_20k.jsonl`.
+
+    The local file has no ``check`` column, so the check type is inferred from
+    the domain: math -> ``math``, science -> ``letter``, if -> ``rlvr_if``.
+    Code rows are skipped because their ``tests`` are raw assert strings that
+    the sandbox harness cannot execute.
+    """
     dom = str(row.get("domain", "")).lower()
     src = str(row.get("source", ""))
     if "gsm8k" in src.lower() or "gsm8k" in str(row.get("id", "")).lower():
         return None
-    mapping = {"math": "math", "science": "science", "code": "code", "if": "indic_if"}
+    mapping = {"math": "math", "science": "science", "if": "indic_if"}
     target_dom = mapping.get(dom)
-    if not target_dom or "check" not in row or "gold" not in row:
+    if not target_dom:
         return None
+    prompt = str(row.get("prompt") or row.get("user") or "")
+    if not prompt:
+        return None
+
+    if dom == "math":
+        gold = row.get("gold")
+        check = "math"
+    elif dom == "science":
+        gold = row.get("gold")
+        check = "letter"
+    else:  # if
+        gold = row.get("ground_truth")
+        check = "rlvr_if"
+    if gold is None:
+        return None
+
     item_id = f"antidoom_task/{row.get('id')}"
     mode = row.get("mode") or deterministic_mode(item_id)
     cap = specialist_spec(target_dom).caps.get(mode, 4096)
@@ -214,10 +236,10 @@ def normalize_antidoom_task_row(row: dict) -> dict | None:
         "family": str(row.get("family") or item_id),
         "domain": target_dom,
         "pool": target_dom,
-        "check": str(row["check"]),
-        "gold": row["gold"],
-        "user": str(row.get("prompt") or row.get("user") or ""),
-        "messages": [{"role": "user", "content": str(row.get("prompt") or row.get("user") or "")}],
+        "check": check,
+        "gold": gold,
+        "user": prompt,
+        "messages": [{"role": "user", "content": prompt}],
         "tools": row.get("tools"),
         "lang": str(row.get("lang", "en")),
         "target": str(row.get("target") or row.get("lang", "en")),
@@ -672,22 +694,31 @@ def build_specialist_datasets(
     raw_items: list[dict] = []
     if use_s3:
         try:
-            raw_items.extend(load_s3_reusable_items(bucket=bucket))
+            s3_items = load_s3_reusable_items(bucket=bucket)
+            raw_items.extend(s3_items)
+            print(f"[data] S3 items: {len(s3_items)}", flush=True)
         except Exception as exc:
             print(f"[warn] S3 corpus load failed: {exc}", flush=True)
     if local_tasks_jsonl and Path(local_tasks_jsonl).is_file():
+        local_items = 0
         with Path(local_tasks_jsonl).open(encoding="utf-8") as f:
             for line in f:
                 if line.strip():
                     item = normalize_antidoom_task_row(json.loads(line))
                     if item:
                         raw_items.append(item)
+                        local_items += 1
+        print(f"[data] local task items: {local_items}", flush=True)
     if use_hf:
         try:
-            raw_items.extend(load_hf_2026_items())
+            hf_items = load_hf_2026_items()
+            raw_items.extend(hf_items)
+            print(f"[data] HF items: {len(hf_items)}", flush=True)
         except Exception as exc:
             print(f"[warn] HF corpus load failed: {exc}", flush=True)
-    raw_items.extend(build_agentic_environment_tasks(num_customer_worlds=num_customer_worlds))
+    agentic_items = build_agentic_environment_tasks(num_customer_worlds=num_customer_worlds)
+    raw_items.extend(agentic_items)
+    print(f"[data] agentic items: {len(agentic_items)}", flush=True)
 
     seen_ids: set[str] = set()
     by_domain: dict[str, list[dict]] = defaultdict(list)

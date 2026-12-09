@@ -315,6 +315,11 @@ def verify_completion(item: dict, text: str, *, finished: bool) -> VerifyResult:
             if not real:
                 score = 0.0
                 feedback = (feedback + f" Output failed target language/script gate for `{target_lang}`.").strip()
+    elif check == "rlvr_if":
+        from spark_cpt.antidoom_v3 import verify_rlvr_if
+        score = 1.0 if verify_rlvr_if(text, gold, item["user"]) else 0.0
+        if score < CORRECT_THRESHOLD:
+            feedback = "Response violated one or more deterministic instruction constraints."
     elif check == "code":
         passed, total, err = run_code_with_feedback(text, gold)
         score = float(total > 0 and passed == total)
