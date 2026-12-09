@@ -31,6 +31,16 @@ KRUTRIM_MISSING = (
     "indic_ifeval,indic_humaneval,indic_mbpp,indic_math_500,"
     "indic_aime_2026,indic_frontier_math,wmt24pp"
 )
+PARAM1_MISSING = (
+    "milu_1_5,belebele,indic_mmlu_pro,indic_arc_challenge,indic_gsm8k,"
+    "indic_ifeval,indic_humaneval,indic_mbpp,indic_math_500,"
+    "indic_aime_2026,indic_frontier_math,wmt24pp,xorqa_in,crosssum_in"
+)
+BHARATGPT_MISSING = (
+    "milu_1_5,belebele,indic_mmlu_pro,indic_arc_challenge,indic_gsm8k,"
+    "indic_ifeval,indic_humaneval,indic_mbpp,indic_math_500,"
+    "indic_aime_2026,indic_frontier_math,wmt24pp,xorqa_in,crosssum_in"
+)
 
 MODELS = [
     # English models: all suites already published -> nothing to run.
@@ -40,6 +50,10 @@ MODELS = [
     {"id": "dhir-5b-a1.7b", "repo": "zenteiq-ai/Dhir-5B-A1.7B", "suites": DHIR5B_MISSING,
      "template": "plain", "language_model_only": False},
     {"id": "krutrim-2-instruct", "repo": "krutrim-ai-labs/Krutrim-2-instruct", "suites": KRUTRIM_MISSING,
+     "template": "plain", "language_model_only": False},
+    {"id": "param1-2.9b-instruct", "repo": "bharatgenai/Param-1-2.9B-Instruct", "suites": PARAM1_MISSING,
+     "template": "plain", "language_model_only": False},
+    {"id": "bharatgpt-3b-indic", "repo": "CoRover/BharatGPT-3B-Indic", "suites": BHARATGPT_MISSING,
      "template": "plain", "language_model_only": False},
 ]
 
