@@ -1,7 +1,34 @@
 # BFCL v4 on Baseten — execution plan
 
-Status: **planned, not started.** Baseten credentials will be provided later.
+Status: **harness built, waiting on Baseten credentials.**
 Owner: benchmark/RL workstream. No GPU campaign is authorized by this document.
+
+## Implementation status
+
+| Component | File | State |
+|---|---|---|
+| Tool-call adapter | `spark_cpt/bfcl_v4_adapter.py` | Done, 8 unit tests pass |
+| Full harness | `spark_cpt/bfcl_v4_harness.py` | Done: single-turn, live, multi-turn, web search, memory |
+| Baseten backend | `spark_cpt/baseten_backend.py` | Done: sandbox, inference, web search |
+| Unit tests | `spark_cpt/test_bfcl_v4.py` | 8 passing |
+| Multi-turn evaluator | official `bfcl_eval` | Verified: ground-truth calls score `valid: true` |
+| Memory prerequisite chain | `run_memory` | Implemented; needs a live run to validate |
+
+Dependencies: `bfcl-eval==2025.12.17`, `soundfile`, `serpapi`, `baseten`.
+
+Run:
+
+```bash
+# local GPUs
+python -m spark_cpt.bfcl_v4_harness --backend local \
+  --model /data/antidoom_v3_20261208/base_model \
+  --out-dir /data/terminus_bench_20261209/bfcl_v4_full
+
+# Baseten endpoint
+python -m spark_cpt.bfcl_v4_harness --backend baseten \
+  --endpoint "$BASETEN_MODEL_ENDPOINT" --model-name terminus \
+  --out-dir /data/terminus_bench_20261209/bfcl_v4_full
+```
 
 ## 1. Objective
 
