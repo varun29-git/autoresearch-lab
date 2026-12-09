@@ -106,7 +106,19 @@ if [[ "$INCLUDE_HF" == "1" ]]; then
   PREP_ARGS+=(--include-hf)
 fi
 if [[ ! -s "$WORKDIR/data/MANIFEST.json" ]]; then
-  "$PY" -m spark_rl.cli prepare-data "${PREP_ARGS[@]}" || echo "[warn] data prep failed; continuing"
+  timeout 3600 "$PY" -m spark_rl.cli prepare-data "${PREP_ARGS[@]}" || echo "[warn] full data prep failed/timed out; continuing"
+fi
+if [[ ! -s "$WORKDIR/data/MANIFEST.json" ]]; then
+  echo "[warn] falling back to local-only dataset"
+  rm -rf "$WORKDIR/data"
+  LOCAL_ARGS=(--output "$WORKDIR/data" --bucket "$BUCKET" --customer-worlds 200 --no-s3)
+  if [[ -s "$ANTIDOOM_WORKDIR/tasks_20k.jsonl" ]]; then
+    LOCAL_ARGS+=(--tasks-jsonl "$ANTIDOOM_WORKDIR/tasks_20k.jsonl")
+  fi
+  if [[ -s "$ANTIDOOM_WORKDIR/excluded_fingerprints.json" ]]; then
+    LOCAL_ARGS+=(--exclude "$ANTIDOOM_WORKDIR/excluded_fingerprints.json")
+  fi
+  "$PY" -m spark_rl.cli prepare-data "${LOCAL_ARGS[@]}" || echo "[warn] local data prep failed; continuing"
 fi
 
 echo "[1/4] Recording baseline held-out metrics"
