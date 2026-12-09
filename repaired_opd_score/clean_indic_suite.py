@@ -402,6 +402,67 @@ def _normalize_translation(
     return out
 
 
+def _load_indicgenbench_json(repo: str, filename: str) -> list[dict[str, Any]]:
+    """Download and parse an IndicGenBench JSON file (wrapped in a canary/examples object)."""
+    from huggingface_hub import hf_hub_download
+    path = hf_hub_download(repo, filename, repo_type="dataset")
+    with open(path, encoding="utf-8") as fh:
+        blob = json.load(fh)
+    return list(blob.get("examples") or [])
+
+
+def _normalize_xorqa_in(lang: str, limit: int | None) -> list[dict[str, Any]]:
+    lang_name = LANG_NAMES[lang]
+    rows = _load_indicgenbench_json("google/IndicGenBench_xorqa_in", f"xorqa_{lang}_test.json")
+    if limit:
+        rows = rows[:limit]
+    out = []
+    for i, r in enumerate(rows):
+        context = str(r.get("context") or "").strip()
+        question = str(r.get("question") or "").strip()
+        answers = r.get("translated_answers") or r.get("answers") or []
+        gold = ""
+        if answers:
+            first = answers[0]
+            gold = str(first.get("text") if isinstance(first, dict) else first).strip()
+        if not context or not question or not gold:
+            continue
+        prompt = (
+            f"Context:\n{context}\n\n"
+            f"Question: {question}\n\n"
+            f"Answer the question in {lang_name} using the context. Give a short answer."
+        )
+        out.append({
+            "row_id": i, "task": "xorqa_in", "kind": "qa", "lang": lang,
+            "prompt": prompt, "gold": gold,
+        })
+    return out
+
+
+def _normalize_crosssum_in(lang: str, limit: int | None) -> list[dict[str, Any]]:
+    lang_name = LANG_NAMES[lang]
+    rows = _load_indicgenbench_json(
+        "google/IndicGenBench_crosssum_in", f"crosssum_english-{lang}_test.json"
+    )
+    if limit:
+        rows = rows[:limit]
+    out = []
+    for i, r in enumerate(rows):
+        text = str(r.get("text") or "").strip()
+        summary = str(r.get("summary") or "").strip()
+        if not text or not summary:
+            continue
+        prompt = (
+            f"Summarize the following article in {lang_name}. "
+            f"Output only the {lang_name} summary.\n\n{text}"
+        )
+        out.append({
+            "row_id": i, "task": "crosssum_in", "kind": "summarization", "lang": lang,
+            "prompt": prompt, "gold": summary,
+        })
+    return out
+
+
 TASK_LOADERS = {
     "milu_1_5": lambda lang, limit: _normalize_milu_1_5(lang, limit),
     "bhashabench": lambda lang, limit: _normalize_bhashabench(lang, limit),
@@ -419,6 +480,8 @@ TASK_LOADERS = {
     "wmt24pp": lambda lang, limit: _normalize_translation("google/wmt24pp", "wmt24pp", lang, limit),
     "in22_gen": lambda lang, limit: _normalize_translation("ai4bharat/IN22-Gen", "in22_gen", lang, limit),
     "in22_conv": lambda lang, limit: _normalize_translation("ai4bharat/IN22-Conv", "in22_conv", lang, limit),
+    "xorqa_in": lambda lang, limit: _normalize_xorqa_in(lang, limit),
+    "crosssum_in": lambda lang, limit: _normalize_crosssum_in(lang, limit),
 }
 
 
@@ -470,6 +533,28 @@ def _pred_multi_letters(text: str, n_opts: int = 4) -> str | None:
     return "".join(letters) if letters else None
 
 
+def _token_f1(pred: str, gold: str) -> float:
+    """SQuAD-style token F1 for extractive QA."""
+    from collections import Counter
+
+    def norm(s: str) -> list[str]:
+        s = s.lower()
+        s = re.sub(r"[^\w\s]", " ", s)
+        return s.split()
+
+    p = norm(pred)
+    g = norm(gold)
+    if not p or not g:
+        return 0.0
+    common = Counter(p) & Counter(g)
+    num_same = sum(common.values())
+    if num_same == 0:
+        return 0.0
+    precision = num_same / len(p)
+    recall = num_same / len(g)
+    return 2 * precision * recall / (precision + recall)
+
+
 def score_item(row: dict[str, Any], text: str) -> dict[str, Any]:
     """Score a single normalized row deterministically from raw generation text."""
     kind = row["kind"]
@@ -495,6 +580,13 @@ def score_item(row: dict[str, Any], text: str) -> dict[str, Any]:
     if kind == "translation":
         hyp = _strip_think(text)
         return {"correct": bool(hyp), "hyp": hyp, "gold": row["gold"]}
+    if kind == "qa":
+        body = _strip_think(text)
+        f1 = _token_f1(body, row["gold"])
+        return {"correct": f1 >= 0.5, "f1": round(f1, 4), "hyp": body, "gold": row["gold"]}
+    if kind == "summarization":
+        body = _strip_think(text)
+        return {"correct": bool(body), "hyp": body, "gold": row["gold"]}
     raise ValueError(f"unknown kind: {kind}")
 
 
@@ -590,7 +682,7 @@ def run(
             "closed": round(sum(x["natural_closed"] for x in group) / len(group), 4),
             "capped": round(sum(x["capped"] for x in group) / len(group), 4),
         }
-        if rows and rows[0]["kind"] == "translation":
+        if rows and rows[0]["kind"] in ("translation", "summarization"):
             hyps_raw = [x["raw"].get("hyp", "") for x in group]
             refs = [x["raw"].get("gold", "") for x in group]
             chrf_raw = compute_chrf_pp(hyps_raw, refs)

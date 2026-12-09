@@ -24,6 +24,7 @@ SUITES = ",".join((
     "milu_1_5", "bhashabench", "indic_mmlu_pro",
     "indic_arc_challenge", "indic_jee_bench", "indic_gsm8k", "indic_math_500",
     "ifbench", "gpqa", "aime2026", "indic_aime_2026", "indic_frontier_math", "wmt24pp",
+    "xorqa_in", "crosssum_in",
 ))
 # Hard suites are scored thinking-high only; non-thinking is not informative
 # for them and would roughly double the wall time.

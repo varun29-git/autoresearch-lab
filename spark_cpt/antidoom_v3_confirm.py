@@ -53,6 +53,8 @@ SUITE_SPECS: dict[str, dict[str, Any]] = {
     "wmt24pp": {"family": "indic", "cap": 8192, "limit": None, "langs": INDIC_LANGS},
     "in22_gen": {"family": "indic", "cap": 8192, "limit": None, "langs": INDIC_LANGS},
     "in22_conv": {"family": "indic", "cap": 8192, "limit": None, "langs": INDIC_LANGS},
+    "xorqa_in": {"family": "indic", "cap": 4096, "limit": None, "langs": INDIC_LANGS},
+    "crosssum_in": {"family": "indic", "cap": 4096, "limit": None, "langs": INDIC_LANGS},
 }
 DEFAULT_SUITES = tuple(SUITE_SPECS.keys())
 
@@ -222,6 +224,20 @@ def summarize_suite(suite: str, items: list[dict[str, Any]], *, model_label: str
     if suite in ("ifeval", "ifbench"):
         summary["raw_loose"] = round(sum(bool(x["raw"].get("loose", False)) for x in items) / n, 4)
         summary["stop_gated_loose"] = round(sum(bool(x["stop_gated"].get("loose", False)) for x in items) / n, 4)
+    if suite == "xorqa_in":
+        summary["raw_f1"] = round(sum(float(x["raw"].get("f1", 0.0)) for x in items) / n, 4)
+        summary["stop_gated_f1"] = round(
+            sum(float(x["raw"].get("f1", 0.0)) for x in items if x["finished"]) / n, 4)
+    if suite == "crosssum_in":
+        try:
+            from clean_indic_suite import compute_chrf_pp
+        except ImportError:
+            from repaired_opd_score.clean_indic_suite import compute_chrf_pp
+        hyps = [x["raw"].get("hyp", "") for x in items]
+        refs = [x["raw"].get("gold", "") for x in items]
+        summary["raw_chrf_pp"] = compute_chrf_pp(hyps, refs)
+        hyps_sg = [x["raw"].get("hyp", "") if x["finished"] else "" for x in items]
+        summary["stop_gated_chrf_pp"] = compute_chrf_pp(hyps_sg, refs)
     if spec["family"] == "indic":
         cells: dict[str, Any] = {}
         for lang in spec["langs"]:
