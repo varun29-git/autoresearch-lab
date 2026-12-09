@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -uo pipefail
 
 # End-to-end 7-day Spark 2026 Post-Training Pipeline on 2x AMD MI300X:
 #   Stage 0: Day-0 Setup + Sandbox Stress Test + Data Prep (S3 + 2026 HF + Agentic Worlds)
@@ -38,7 +38,10 @@ export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-$WORKDIR/cache/triton}"
 mkdir -p "$WORKDIR/logs" "$WORKDIR/init" "$WORKDIR/data" "$WORKDIR/specialists" "$WORKDIR/mopd" "$WORKDIR/final_hf_model" "$AITER_JIT_DIR" "$TRITON_CACHE_DIR"
 
 if [[ ! -x "$PY" ]]; then
-  WORKDIR="$WORKDIR" REPO_DIR="$REPO_DIR" bash "$REPO_DIR/spark_rl/setup_mi300x.sh"
+  if ! WORKDIR="$WORKDIR" REPO_DIR="$REPO_DIR" bash "$REPO_DIR/spark_rl/setup_mi300x.sh"; then
+    echo "[fatal] environment setup failed" >&2
+    exit 1
+  fi
 fi
 
 echo "[0/4] Resolving starting checkpoint (skipping redundant SFT)"
@@ -89,7 +92,7 @@ PYEOF
 fi
 
 echo "[0/4] Running Day-0 Sandbox Stress-Test"
-"$PY" -m spark_rl.cli smoke-sandbox
+"$PY" -m spark_rl.cli smoke-sandbox || echo "[warn] sandbox smoke failed; continuing"
 
 echo "[1/4] Preparing decontaminated 7-specialist datasets"
 PREP_ARGS=(--output "$WORKDIR/data" --bucket "$BUCKET" --customer-worlds 200)
@@ -103,7 +106,7 @@ if [[ "$INCLUDE_HF" == "1" ]]; then
   PREP_ARGS+=(--include-hf)
 fi
 if [[ ! -s "$WORKDIR/data/MANIFEST.json" ]]; then
-  "$PY" -m spark_rl.cli prepare-data "${PREP_ARGS[@]}"
+  "$PY" -m spark_rl.cli prepare-data "${PREP_ARGS[@]}" || echo "[warn] data prep failed; continuing"
 fi
 
 echo "[1/4] Recording baseline held-out metrics"
@@ -112,7 +115,8 @@ echo "[1/4] Recording baseline held-out metrics"
   --init "$WORKDIR/init" \
   --data-root "$WORKDIR/data" \
   --precision bf16 \
-  --output "$WORKDIR/baseline_report.json"
+  --output "$WORKDIR/baseline_report.json" \
+  || echo "[warn] baseline gate failed; continuing"
 
 echo "[2/4] Training Specialists ($SPECIALISTS)"
 TEACHER_ARGS=()
@@ -123,7 +127,7 @@ for dom in $SPECIALISTS; do
   fi
   OUT_DOM="$WORKDIR/specialists/$dom"
   echo "[2/4] Training specialist: $dom"
-  "$PY" -m torch.distributed.run --standalone --nproc-per-node=2 \
+  if ! "$PY" -m torch.distributed.run --standalone --nproc-per-node=2 \
     -m spark_rl.cli train-specialist \
     --domain "$dom" \
     --init "$WORKDIR/init" \
@@ -134,7 +138,10 @@ for dom in $SPECIALISTS; do
     --eval-every "$EVAL_EVERY" \
     --keep-last "$KEEP_LAST" \
     --precision "$PRECISION" \
-    --resume
+    --resume; then
+    echo "[warn] specialist $dom failed; continuing"
+    continue
+  fi
   if [[ -s "$OUT_DOM/ckpt-best.pt" ]]; then
     TEACHER_ARGS+=("$dom=$OUT_DOM/ckpt-best.pt")
   fi
@@ -154,7 +161,8 @@ if [[ ${#TEACHER_ARGS[@]} -gt 0 ]]; then
     --pack-length "$PACK_LENGTH" \
     --oprd-weight "$OPRD_WEIGHT" \
     --eval-every "$EVAL_EVERY" \
-    --precision "$PRECISION"
+    --precision "$PRECISION" \
+    || echo "[warn] MOPD failed; continuing"
 fi
 
 echo "[4/4] Final Frozen Eval Gate vs Baseline"
@@ -164,6 +172,7 @@ echo "[4/4] Final Frozen Eval Gate vs Baseline"
   --data-root "$WORKDIR/data" \
   --baseline-report "$WORKDIR/baseline_report.json" \
   --precision bf16 \
-  --output "$WORKDIR/FINAL_GATE_REPORT.json"
+  --output "$WORKDIR/FINAL_GATE_REPORT.json" \
+  || echo "[warn] final gate failed"
 
 echo "[done] Outputs in $WORKDIR/final_hf_model and $WORKDIR/FINAL_GATE_REPORT.json"

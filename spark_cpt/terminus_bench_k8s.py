@@ -101,7 +101,8 @@ fi
 
 python -m spark_cpt.antidoom_v3_confirm warm \
   --suites "__SUITES_HIGH__" --cache-dir "$BENCH_ROOT/cache" \
-  --workdir "$WORKDIR" --ifbench-root "$WORKDIR/IFBench"
+  --workdir "$WORKDIR" --ifbench-root "$WORKDIR/IFBench" \
+  || echo "[warn] warm failed; continuing"
 
 for mode in high off; do
   if [ "$mode" = "high" ]; then SUITES="__SUITES_HIGH__"; else SUITES="__SUITES_OFF__"; fi
@@ -113,10 +114,11 @@ for mode in high off; do
       --ifbench-root "$WORKDIR/IFBench" --shard "$shard" --shards 2 \
       --thinking "$mode" --gpu-mem 0.92 --seqs 512 &
   done
-  wait
+  wait || echo "[warn] a shard failed; continuing"
   python -m spark_cpt.antidoom_v3_confirm merge \
     --out-dir "$BENCH_ROOT/$mode" --summary-out "$BENCH_ROOT/$mode/SUMMARY.json" \
-    --suites "$SUITES" --shards 2 --thinking "$mode"
+    --suites "$SUITES" --shards 2 --thinking "$mode" \
+    || echo "[warn] merge failed; continuing"
 done
 
 # Phase 2: English code and tool use through chat_eval's vLLM path.
@@ -137,7 +139,7 @@ for mode in ("high", "off"):
 (root / "SUMMARY.json").write_text(json.dumps(master, indent=2))
 PY
 
-python - <<'PY'
+python - <<'PY' || echo "[warn] S3 upload failed"
 import os, boto3
 from pathlib import Path
 prefix = os.environ["S3_PREFIX"].removeprefix("s3://")

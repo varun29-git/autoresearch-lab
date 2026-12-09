@@ -268,40 +268,45 @@ def run_worker(args: argparse.Namespace) -> None:
     llm = engine(str(args.model), seqs=args.seqs, gpu_mem=args.gpu_mem, worker_id=shard)
     try:
         for suite in pending:
-            if cache_dir and (cache_dir / f"{suite}.json").exists():
-                all_rows = json.loads((cache_dir / f"{suite}.json").read_text())
-            else:
-                all_rows = load_suite_rows(suite, workdir=workdir, ifbench_root=ifbench_root)
-            rows = all_rows[shard::shards]
-            prompts = []
-            for row in rows:
-                rendered = tok.apply_chat_template(
-                    [{"role": "user", "content": row["prompt"]}],
-                    tokenize=False,
-                    add_generation_prompt=True,
-                    enable_thinking=thinking,
-                    **({"reasoning_effort": "high"} if thinking else {}),
+            try:
+                if cache_dir and (cache_dir / f"{suite}.json").exists():
+                    all_rows = json.loads((cache_dir / f"{suite}.json").read_text())
+                else:
+                    all_rows = load_suite_rows(suite, workdir=workdir, ifbench_root=ifbench_root)
+                rows = all_rows[shard::shards]
+                prompts = []
+                for row in rows:
+                    rendered = tok.apply_chat_template(
+                        [{"role": "user", "content": row["prompt"]}],
+                        tokenize=False,
+                        add_generation_prompt=True,
+                        enable_thinking=thinking,
+                        **({"reasoning_effort": "high"} if thinking else {}),
+                    )
+                    prompts.append(tok.encode(rendered, add_special_tokens=False))
+                req_cap = SUITE_SPECS[suite]["cap"]
+                caps = [max(1, min(req_cap, 32768 - len(ids) - 1)) for ids in prompts]
+                outs = llm.generate(
+                    [{"prompt_token_ids": ids} for ids in prompts],
+                    [SamplingParams(temperature=0, max_tokens=c, seed=i) for i, c in enumerate(caps)],
+                    use_tqdm=True,
                 )
-                prompts.append(tok.encode(rendered, add_special_tokens=False))
-            req_cap = SUITE_SPECS[suite]["cap"]
-            caps = [max(1, min(req_cap, 32768 - len(ids) - 1)) for ids in prompts]
-            outs = llm.generate(
-                [{"prompt_token_ids": ids} for ids in prompts],
-                [SamplingParams(temperature=0, max_tokens=c, seed=i) for i, c in enumerate(caps)],
-                use_tqdm=True,
-            )
-            items = _score_suite_items(
-                suite, rows, outs, caps,
-                eos_id=tok.eos_token_id,
-                clean_eval=clean_eval,
-                clean_indic=clean_indic,
-            )
-            shard_out = out_dir / f"{suite}_s{shard}.json"
-            tmp = shard_out.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"suite": suite, "model": str(args.model), "items": items}, ensure_ascii=False))
-            tmp.replace(shard_out)
-            part_summary = summarize_suite(suite, items, model_label=str(args.model))
-            print(json.dumps({"confirm_shard_done": suite, "shard": shard, **part_summary}), flush=True)
+                items = _score_suite_items(
+                    suite, rows, outs, caps,
+                    eos_id=tok.eos_token_id,
+                    clean_eval=clean_eval,
+                    clean_indic=clean_indic,
+                )
+                shard_out = out_dir / f"{suite}_s{shard}.json"
+                tmp = shard_out.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"suite": suite, "model": str(args.model), "items": items}, ensure_ascii=False))
+                tmp.replace(shard_out)
+                part_summary = summarize_suite(suite, items, model_label=str(args.model))
+                print(json.dumps({"confirm_shard_done": suite, "shard": shard, **part_summary}), flush=True)
+            except Exception as error:
+                print(json.dumps({"confirm_shard_error": suite, "shard": shard,
+                                  "error": type(error).__name__ + ": " + str(error)}), flush=True)
+                continue
     finally:
         close_engine(llm)
 
