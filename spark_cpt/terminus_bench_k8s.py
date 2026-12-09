@@ -152,7 +152,7 @@ bucket, _, key = prefix.partition("/")
 s3 = boto3.client("s3")
 root = Path(os.environ["BENCH_ROOT"])
 for path in root.rglob("*"):
-    if path.is_file():
+    if path.is_file() and "cache" not in path.parts:
         s3.upload_file(str(path), bucket, key + "/results/" + str(path.relative_to(root)))
 PY
 echo "benchmark complete"
