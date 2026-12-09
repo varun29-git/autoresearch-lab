@@ -55,7 +55,7 @@ export ANTIDOOM_VLLM_EAGER=0
 export ANTIDOOM_VLLM_ATTN_BACKEND=TRITON_ATTN
 
 # Refresh the host repo with the current benchmark code.
-python -m pip install -q boto3 math-verify
+python -m pip install -q boto3 math-verify lm_eval==0.4.13
 python -m pip install -q --no-deps --no-build-isolation -e "$WORKDIR/Spark-plugin"
 python - <<'PY'
 import os, boto3
@@ -98,6 +98,7 @@ if [ -z "${BENCH_MODEL:-}" ] && [ -d "$WORKDIR/confirm_results" ]; then
   echo "reused AntiDoom confirmation results for the high mode"
 fi
 
+rm -rf "$BENCH_ROOT/cache"
 python -m spark_cpt.antidoom_v3_confirm warm \
   --suites "__SUITES_HIGH__" --cache-dir "$BENCH_ROOT/cache" \
   --workdir "$WORKDIR" --ifbench-root "$WORKDIR/IFBench" \
