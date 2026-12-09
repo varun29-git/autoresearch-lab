@@ -109,7 +109,19 @@ if [[ ! -s "$WORKDIR/data/MANIFEST.json" ]]; then
   timeout 3600 "$PY" -m spark_rl.cli prepare-data "${PREP_ARGS[@]}" || echo "[warn] full data prep failed/timed out; continuing"
 fi
 if [[ ! -s "$WORKDIR/data/MANIFEST.json" ]]; then
-  echo "[warn] falling back to local-only dataset"
+  echo "[warn] falling back to S3+local dataset (no HF)"
+  rm -rf "$WORKDIR/data"
+  S3_ARGS=(--output "$WORKDIR/data" --bucket "$BUCKET" --customer-worlds 200)
+  if [[ -s "$ANTIDOOM_WORKDIR/tasks_20k.jsonl" ]]; then
+    S3_ARGS+=(--tasks-jsonl "$ANTIDOOM_WORKDIR/tasks_20k.jsonl")
+  fi
+  if [[ -s "$ANTIDOOM_WORKDIR/excluded_fingerprints.json" ]]; then
+    S3_ARGS+=(--exclude "$ANTIDOOM_WORKDIR/excluded_fingerprints.json")
+  fi
+  timeout 1800 "$PY" -m spark_rl.cli prepare-data "${S3_ARGS[@]}" || echo "[warn] S3 data prep failed; continuing"
+fi
+if [[ ! -s "$WORKDIR/data/MANIFEST.json" ]]; then
+  echo "[warn] last-resort local-only dataset"
   rm -rf "$WORKDIR/data"
   LOCAL_ARGS=(--output "$WORKDIR/data" --bucket "$BUCKET" --customer-worlds 200 --no-s3)
   if [[ -s "$ANTIDOOM_WORKDIR/tasks_20k.jsonl" ]]; then

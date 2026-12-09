@@ -385,19 +385,26 @@ class Model:
 
 def ifeval_scorer():
     """lm-eval's IFEval checkers without importing the lm-eval package (and its pinned stack)."""
+    import importlib.machinery
     import importlib.util
     import sys
     import types
     spec = importlib.util.find_spec("lm_eval")
     if spec is not None and spec.submodule_search_locations:
-        root = Path(spec.submodule_search_locations[0])
-    else:
-        # The vLLM interpreter does not have lm-eval installed. The checkers are loaded
-        # from the eval venv's copy of the task files, not by importing that package.
-        root = Path(os.environ.get("IFEVAL_LM_EVAL", "/root/venv/lib/python3.10/site-packages/lm_eval"))
+        # lm_eval is installed; import its IFEval utils directly. Do not shadow the
+        # real package with synthetic modules, which leaves ``__spec__`` as None.
+        from lm_eval.tasks.ifeval.utils import process_results
+        return process_results
+    # The vLLM interpreter does not have lm-eval installed. The checkers are loaded
+    # from the eval venv's copy of the task files, not by importing that package.
+    root = Path(os.environ.get("IFEVAL_LM_EVAL", "/root/venv/lib/python3.10/site-packages/lm_eval"))
     for name, path in (("lm_eval", root), ("lm_eval.tasks", root / "tasks"), ("lm_eval.tasks.ifeval", root / "tasks/ifeval")):
         if name not in sys.modules:
-            module = types.ModuleType(name); module.__path__ = [str(path)]; sys.modules[name] = module
+            module = types.ModuleType(name)
+            module.__path__ = [str(path)]
+            module.__spec__ = importlib.machinery.ModuleSpec(name, loader=None, is_package=True)
+            module.__spec__.submodule_search_locations = [str(path)]
+            sys.modules[name] = module
     from lm_eval.tasks.ifeval.utils import process_results
     return process_results
 
