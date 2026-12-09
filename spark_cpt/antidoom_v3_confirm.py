@@ -271,6 +271,8 @@ def run_worker(args: argparse.Namespace) -> None:
             try:
                 if cache_dir and (cache_dir / f"{suite}.json").exists():
                     all_rows = json.loads((cache_dir / f"{suite}.json").read_text())
+                    if not all_rows:
+                        all_rows = load_suite_rows(suite, workdir=workdir, ifbench_root=ifbench_root)
                 else:
                     all_rows = load_suite_rows(suite, workdir=workdir, ifbench_root=ifbench_root)
                 rows = all_rows[shard::shards]
