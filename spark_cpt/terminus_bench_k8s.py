@@ -98,7 +98,7 @@ if [ -z "${BENCH_MODEL:-}" ] && [ -d "$WORKDIR/confirm_results" ]; then
   echo "reused AntiDoom confirmation results for the high mode"
 fi
 
-rm -rf "$BENCH_ROOT/cache"
+rm -rf "$BENCH_ROOT/high" "$BENCH_ROOT/off" "$BENCH_ROOT/cache"
 python -m spark_cpt.antidoom_v3_confirm warm \
   --suites "__SUITES_HIGH__" --cache-dir "$BENCH_ROOT/cache" \
   --workdir "$WORKDIR" --ifbench-root "$WORKDIR/IFBench" \

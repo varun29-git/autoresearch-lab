@@ -83,7 +83,8 @@ def load_suite_rows(
     spec = SUITE_SPECS[suite]
     limit = spec["limit"]
     if limit is None and os.environ.get("INDIC_LIMIT"):
-        limit = int(os.environ["INDIC_LIMIT"])
+        value = int(os.environ["INDIC_LIMIT"])
+        limit = value if value > 0 else None
     clean_eval, clean_indic = _import_clean_modules(workdir, ifbench_root)
 
     if spec["family"] == "en":
