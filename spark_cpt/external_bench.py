@@ -49,11 +49,12 @@ MODELS = [
      "template": "plain", "language_model_only": False},
     {"id": "dhir-5b-a1.7b", "repo": "zenteiq-ai/Dhir-5B-A1.7B", "suites": DHIR5B_MISSING,
      "template": "plain", "language_model_only": False},
-    {"id": "krutrim-2-instruct", "repo": "krutrim-ai-labs/Krutrim-2-instruct", "suites": KRUTRIM_MISSING,
-     "template": "plain", "language_model_only": False},
     {"id": "param1-2.9b-instruct", "repo": "bharatgenai/Param-1-2.9B-Instruct", "suites": PARAM1_MISSING,
      "template": "plain", "language_model_only": False},
     {"id": "bharatgpt-3b-indic", "repo": "CoRover/BharatGPT-3B-Indic", "suites": BHARATGPT_MISSING,
+     "template": "plain", "language_model_only": False},
+    # 12B runs last so the fast 2-3B numbers land first.
+    {"id": "krutrim-2-instruct", "repo": "krutrim-ai-labs/Krutrim-2-instruct", "suites": KRUTRIM_MISSING,
      "template": "plain", "language_model_only": False},
 ]
 
