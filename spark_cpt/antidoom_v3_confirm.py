@@ -55,6 +55,7 @@ SUITE_SPECS: dict[str, dict[str, Any]] = {
     "in22_conv": {"family": "indic", "cap": 8192, "limit": None, "langs": INDIC_LANGS},
     "xorqa_in": {"family": "indic", "cap": 4096, "limit": None, "langs": INDIC_LANGS},
     "crosssum_in": {"family": "indic", "cap": 4096, "limit": None, "langs": INDIC_LANGS},
+    "belebele": {"family": "indic", "cap": 4096, "limit": None, "langs": INDIC_LANGS},
 }
 DEFAULT_SUITES = tuple(SUITE_SPECS.keys())
 

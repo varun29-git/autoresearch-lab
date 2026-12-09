@@ -402,6 +402,35 @@ def _normalize_translation(
     return out
 
 
+BELEBELE_CODES = {
+    "hi": "hin_Deva",
+    "bn": "ben_Beng",
+    "ta": "tam_Taml",
+    "te": "tel_Telu",
+    "mr": "mar_Deva",
+    "gu": "guj_Gujr",
+    "kn": "kan_Knda",
+}
+
+
+def _normalize_belebele(lang: str, limit: int | None) -> list[dict[str, Any]]:
+    from datasets import load_dataset
+    ds = load_dataset("facebook/belebele", BELEBELE_CODES[lang], split="test")
+    rows = list(ds)
+    if limit:
+        rows = rows[:limit]
+    out = []
+    for i, r in enumerate(rows):
+        opts = [r[f"mc_answer{k}"] for k in (1, 2, 3, 4)]
+        gold = LETTERS[int(r["correct_answer_num"]) - 1]
+        prompt = _format_mcq_prompt(f"{r['flores_passage']}\n\n{r['question']}", opts)
+        out.append({
+            "row_id": i, "task": "belebele", "kind": "mcq", "lang": lang,
+            "prompt": prompt, "gold": gold, "n_opts": 4,
+        })
+    return out
+
+
 def _load_indicgenbench_json(repo: str, filename: str) -> list[dict[str, Any]]:
     """Download and parse an IndicGenBench JSON file (wrapped in a canary/examples object)."""
     from huggingface_hub import hf_hub_download
@@ -482,6 +511,7 @@ TASK_LOADERS = {
     "in22_conv": lambda lang, limit: _normalize_translation("ai4bharat/IN22-Conv", "in22_conv", lang, limit),
     "xorqa_in": lambda lang, limit: _normalize_xorqa_in(lang, limit),
     "crosssum_in": lambda lang, limit: _normalize_crosssum_in(lang, limit),
+    "belebele": lambda lang, limit: _normalize_belebele(lang, limit),
 }
 
 
