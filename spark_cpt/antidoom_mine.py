@@ -11,10 +11,12 @@ from collections import Counter
 from fractions import Fraction
 import gc
 import hashlib
+import inspect
 import json
 import math
 import os
 from pathlib import Path
+import socket
 import time
 
 from spark_cpt.antidoom_repair import BASE_SHA, alternatives, fingerprint, partition, sha, write, reasoning_loop_pair, load_rows, jsonl_snapshot
@@ -34,23 +36,105 @@ def read_complete(path):
     return jsonl_snapshot(data)
 
 
-def engine(model, seqs=64):
-    # Direct systemd invocation does not activate the venv. FlashInfer's JIT
-    # needs both ninja and a compiler matching the installed CUDA 13 runtime.
-    os.environ['PATH']='/opt/ad/bin:/usr/local/cuda-13.0/bin:'+os.environ.get('PATH','')
-    if Path('/usr/local/cuda-13.0/bin/nvcc').exists():os.environ['CUDA_HOME']='/usr/local/cuda-13.0'
+def isolate_rocm_worker(worker_id: int = 0) -> dict[str, str]:
+    """Isolate ROCm/Triton caches and vLLM port per local GPU worker to avoid races."""
+    cache_root = f"/tmp/antidoom_v3_cache/w{worker_id}_p{os.getpid()}"
+    updates = {
+        "VLLM_CACHE_ROOT": f"{cache_root}/vllm",
+        "TORCHINDUCTOR_CACHE_DIR": f"{cache_root}/inductor",
+        "TRITON_CACHE_DIR": f"{cache_root}/triton",
+    }
+    for key, val in updates.items():
+        os.environ.setdefault(key, val)
+        Path(os.environ[key]).mkdir(parents=True, exist_ok=True)
+    if "VLLM_PORT" not in os.environ:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind(("", 0))
+            port = str(sock.getsockname()[1])
+        finally:
+            sock.close()
+        os.environ["VLLM_PORT"] = port
+        updates["VLLM_PORT"] = port
+    return updates
+
+
+def vllm_engine_kwargs(
+    model: str,
+    *,
+    seqs: int = 64,
+    gpu_mem: float = 0.85,
+    is_rocm: bool = False,
+    supported_args: set[str] | None = None,
+) -> dict:
+    """Build vLLM LLM kwargs tailored for either AMD ROCm (TRITON_ATTN) or NVIDIA CUDA."""
+    max_batched = max(8192, min(65536, int(seqs) * 256))
+    kwargs = {
+        "model": model,
+        "dtype": "bfloat16",
+        "trust_remote_code": True,
+        "max_model_len": 32768,
+        "gpu_memory_utilization": gpu_mem,
+        "enable_prefix_caching": True,
+        "max_num_seqs": seqs,
+        "max_num_batched_tokens": max_batched,
+        "max_logprobs": 64,
+        "generation_config": "vllm",
+    }
+    if os.environ.get("ANTIDOOM_VLLM_LANGUAGE_MODEL_ONLY", "").strip().lower() in ("1", "true", "yes", "on"):
+        if supported_args is None or "language_model_only" in supported_args:
+            kwargs["language_model_only"] = True
+    if is_rocm:
+        eager_env = os.environ.get("ANTIDOOM_VLLM_EAGER", "1").strip().lower()
+        enforce_eager = eager_env not in ("0", "false", "no", "off")
+        attn_backend = os.environ.get("ANTIDOOM_VLLM_ATTN_BACKEND", "TRITON_ATTN").strip()
+        kwargs["enforce_eager"] = enforce_eager
+        if attn_backend:
+            os.environ.setdefault("VLLM_ATTENTION_BACKEND", attn_backend)
+            if supported_args is None or "attention_backend" in supported_args:
+                kwargs["attention_backend"] = attn_backend
+            elif "attention_config" in supported_args:
+                kwargs["attention_config"] = {"backend": attn_backend}
+    else:
+        kwargs["compilation_config"] = {
+            "mode": 0,
+            "cudagraph_mode": "FULL_DECODE_ONLY",
+            "cudagraph_capture_sizes": [1, 2, 4, 8, 16, 32, seqs],
+            "max_cudagraph_capture_size": seqs,
+        }
+    return kwargs
+
+
+def engine(model, seqs=64, gpu_mem=0.82, worker_id=0):
+    import torch
+    is_rocm = getattr(torch.version, "hip", None) is not None
+    if is_rocm:
+        isolate_rocm_worker(worker_id)
+    else:
+        prefixes = [p for p in ("/opt/ad/bin", "/usr/local/cuda-13.0/bin") if Path(p).is_dir()]
+        if prefixes:
+            os.environ["PATH"] = ":".join(prefixes) + ":" + os.environ.get("PATH", "")
+        if Path("/usr/local/cuda-13.0/bin/nvcc").exists():
+            os.environ["CUDA_HOME"] = "/usr/local/cuda-13.0"
     from vllm import LLM
-    return LLM(model=model,dtype='bfloat16',trust_remote_code=True,max_model_len=32768,
-        gpu_memory_utilization=.82,enable_prefix_caching=True,max_num_seqs=seqs,
-        max_num_batched_tokens=8192,max_logprobs=64,generation_config='vllm',
-        compilation_config=dict(mode=0,cudagraph_mode='FULL_DECODE_ONLY',
-            cudagraph_capture_sizes=[1,2,4,8,16,32,seqs],max_cudagraph_capture_size=seqs))
+    supported = None
+    try:
+        from vllm.engine.arg_utils import EngineArgs
+        supported = set(inspect.signature(EngineArgs.__init__).parameters)
+    except Exception:
+        supported = None
+    return LLM(**vllm_engine_kwargs(model, seqs=seqs, gpu_mem=gpu_mem, is_rocm=is_rocm, supported_args=supported))
 
 
 def close_engine(llm):
     core=getattr(getattr(llm,'llm_engine',None),'engine_core',None)
     if core is not None:core.shutdown()
     del llm;gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available():torch.cuda.empty_cache()
+    except Exception:
+        pass
 
 
 def score(llm, tok, candidates):

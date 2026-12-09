@@ -276,6 +276,7 @@ def run_worker(args: argparse.Namespace) -> None:
     shard = int(args.shard)
     shards = max(1, int(args.shards))
     thinking = getattr(args, "thinking", "high") == "high"
+    template_mode = getattr(args, "template_mode", "auto")
     pending = [s for s in suites if not (out_dir / f"{s}.json").exists() and not (out_dir / f"{s}_s{shard}.json").exists()]
     if not pending:
         print(json.dumps({"confirm_worker": shard, "status": "all_cached"}))
@@ -296,13 +297,23 @@ def run_worker(args: argparse.Namespace) -> None:
                 rows = all_rows[shard::shards]
                 prompts = []
                 for row in rows:
-                    rendered = tok.apply_chat_template(
-                        [{"role": "user", "content": row["prompt"]}],
-                        tokenize=False,
-                        add_generation_prompt=True,
-                        enable_thinking=thinking,
-                        **({"reasoning_effort": "high"} if thinking else {}),
-                    )
+                    messages = [{"role": "user", "content": row["prompt"]}]
+                    kwargs = {"tokenize": False, "add_generation_prompt": True}
+                    if template_mode == "thinking":
+                        kwargs["enable_thinking"] = True
+                        kwargs["reasoning_effort"] = "high"
+                    elif template_mode == "plain":
+                        kwargs["enable_thinking"] = False
+                    else:  # auto
+                        kwargs["enable_thinking"] = thinking
+                        if thinking:
+                            kwargs["reasoning_effort"] = "high"
+                    try:
+                        rendered = tok.apply_chat_template(messages, **kwargs)
+                    except TypeError:
+                        kwargs.pop("enable_thinking", None)
+                        kwargs.pop("reasoning_effort", None)
+                        rendered = tok.apply_chat_template(messages, **kwargs)
                     prompts.append(tok.encode(rendered, add_special_tokens=False))
                 req_cap = SUITE_SPECS[suite]["cap"]
                 caps = [max(1, min(req_cap, 32768 - len(ids) - 1)) for ids in prompts]
@@ -398,6 +409,7 @@ def main() -> None:
     r.add_argument("--seqs", type=int, default=256)
     r.add_argument("--gpu-mem", type=float, default=0.88)
     r.add_argument("--thinking", choices=("high", "off"), default="high")
+    r.add_argument("--template-mode", choices=("auto", "thinking", "plain"), default="auto")
 
     m = sp.add_parser("merge")
     m.add_argument("--out-dir", required=True)
