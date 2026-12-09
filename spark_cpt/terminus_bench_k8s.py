@@ -20,8 +20,9 @@ SUITES = ",".join((
     "math500", "gsm8k", "ifeval",
     "mmlu", "mmlu_pro", "milu_1_5", "bhashabench", "indic_mmlu_pro",
     "indic_arc_challenge", "indic_jee_bench", "indic_gsm8k", "indic_math_500",
-    "ifbench", "gpqa", "aime2026", "indic_aime_2026", "indic_frontier_math",
-    "indic_ifeval", "indic_humaneval", "indic_mbpp", "wmt24pp",
+    # Prioritize Indic IF / HumanEval / MBPP at the front of the remaining block.
+    "indic_ifeval", "indic_humaneval", "indic_mbpp",
+    "ifbench", "gpqa", "aime2026", "indic_aime_2026", "indic_frontier_math", "wmt24pp",
 ))
 # Hard suites are scored thinking-high only; non-thinking is not informative
 # for them and would roughly double the wall time.
@@ -98,7 +99,8 @@ if [ -z "${BENCH_MODEL:-}" ] && [ -d "$WORKDIR/confirm_results" ]; then
   echo "reused AntiDoom confirmation results for the high mode"
 fi
 
-rm -rf "$BENCH_ROOT/high" "$BENCH_ROOT/off" "$BENCH_ROOT/cache"
+# Keep completed shard results and the warm cache so a restart resumes instead
+# of re-running finished suites. Clear them manually for a clean rerun.
 python -m spark_cpt.antidoom_v3_confirm warm \
   --suites "__SUITES_HIGH__" --cache-dir "$BENCH_ROOT/cache" \
   --workdir "$WORKDIR" --ifbench-root "$WORKDIR/IFBench" \
