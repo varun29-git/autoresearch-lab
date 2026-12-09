@@ -43,6 +43,8 @@ if [[ ! -x "$PY" ]]; then
     exit 1
   fi
 fi
+# IFEval scoring deps for the baseline/final gates.
+"$PY" -m pip install -q langdetect lm_eval==0.4.13 immutabledict 2>/dev/null || true
 
 echo "[0/4] Resolving starting checkpoint (skipping redundant SFT)"
 if [[ ! -s "$WORKDIR/init/model.safetensors" ]]; then

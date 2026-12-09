@@ -72,10 +72,14 @@ def evaluate_heldout_pools(
             "looped": round(vals["looped"] / n, 4),
             "mean_tokens": round(vals["tokens"] / n, 1),
         }
-    total_n = max(sum(v["n"] for v in report.values()), 1)
-    report["_composite"] = round(sum(v["accuracy"] for v in report.values()) / max(len(pools), 1), 4)
-    report["_closed"] = round(sum(v["closed"] * v["n"] for v in report.values()) / total_n, 4)
-    report["_looped"] = round(sum(v["looped"] * v["n"] for v in report.values()) / total_n, 4)
+    domains = list(report.keys())
+    total_n = max(sum(report[d]["n"] for d in domains), 1)
+    composite = round(sum(report[d]["accuracy"] for d in domains) / max(len(pools), 1), 4)
+    closed = round(sum(report[d]["closed"] * report[d]["n"] for d in domains) / total_n, 4)
+    looped = round(sum(report[d]["looped"] * report[d]["n"] for d in domains) / total_n, 4)
+    report["_composite"] = composite
+    report["_closed"] = closed
+    report["_looped"] = looped
     return report
 
 

@@ -31,26 +31,7 @@ export AITER_JIT_DIR="$WORKDIR/runtime/cache/aiter"
 export TRITON_CACHE_DIR="$WORKDIR/runtime/cache/triton"
 export AWS_DEFAULT_REGION=us-east-1
 
-python -m pip install -q boto3 kubernetes
-python - <<'PY'
-import time
-from kubernetes import client, config
-config.load_incluster_config()
-batch = client.BatchV1Api()
-while True:
-    try:
-        job = batch.read_namespaced_job("__BENCH_JOB__", "sias")
-    except Exception as error:
-        if getattr(error, "status", None) == 404:
-            time.sleep(60)
-            continue
-        raise
-    conds = {c.type: c.status for c in (job.status.conditions or [])}
-    if conds.get("Complete") == "True" or conds.get("Failed") == "True":
-        print("benchmark finished:", conds, flush=True)
-        break
-    time.sleep(60)
-PY
+python -m pip install -q boto3
 
 python - <<'PY'
 import os, boto3
