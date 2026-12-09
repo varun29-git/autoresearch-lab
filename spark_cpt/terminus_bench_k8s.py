@@ -17,12 +17,11 @@ ANTIDOOM_WORKDIR = "/data/antidoom_v3_20261208"
 BENCH_ROOT = "/data/terminus_bench_20261209"
 S3_PREFIX = "s3://sias-indic-pipeline/scratch/terminus-bench-20261209"
 SUITES = ",".join((
-    "math500", "gsm8k", "ifeval", "ifbench", "gpqa", "aime2026",
-    "mmlu", "mmlu_pro",
-    "milu_1_5", "bhashabench", "indic_mmlu_pro", "indic_arc_challenge",
-    "indic_jee_bench", "indic_gsm8k", "indic_math_500",
-    "indic_aime_2026", "indic_frontier_math", "indic_ifeval",
-    "indic_humaneval", "indic_mbpp", "wmt24pp",
+    "math500", "gsm8k", "ifeval",
+    "mmlu", "mmlu_pro", "milu_1_5", "bhashabench", "indic_mmlu_pro",
+    "indic_arc_challenge", "indic_jee_bench", "indic_gsm8k", "indic_math_500",
+    "ifbench", "gpqa", "aime2026", "indic_aime_2026", "indic_frontier_math",
+    "indic_ifeval", "indic_humaneval", "indic_mbpp", "wmt24pp",
 ))
 # Hard suites are scored thinking-high only; non-thinking is not informative
 # for them and would roughly double the wall time.
