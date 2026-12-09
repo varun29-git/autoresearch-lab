@@ -13,25 +13,33 @@ import subprocess
 import sys
 from pathlib import Path
 
-ENGLISH_SUITES = "math500,gsm8k,ifeval,ifbench,mmlu,mmlu_pro,gpqa,aime2026"
-INDIC_SUITES = (
-    "milu_1_5,bhashabench,indic_mmlu_pro,indic_arc_challenge,indic_gsm8k,"
-    "indic_math_500,indic_ifeval,indic_humaneval,indic_mbpp,"
-    "xorqa_in,crosssum_in,belebele"
+# Only the cells that are NOT already published in the model cards.
+# Qwen3.5-2B and Gemma 4 E2B publish every English suite we run, so they are
+# skipped entirely. The Indic models publish some suites; only the gaps run.
+DHIR2B_MISSING = (
+    "milu_1_5,indic_mmlu_pro,indic_arc_challenge,indic_gsm8k,indic_ifeval,"
+    "indic_humaneval,indic_mbpp,indic_math_500,indic_aime_2026,"
+    "indic_frontier_math,wmt24pp"
+)
+DHIR5B_MISSING = (
+    "indic_mmlu_pro,indic_arc_challenge,indic_gsm8k,indic_ifeval,"
+    "indic_humaneval,indic_mbpp,indic_math_500,indic_aime_2026,"
+    "indic_frontier_math,wmt24pp"
+)
+KRUTRIM_MISSING = (
+    "milu_1_5,belebele,indic_mmlu_pro,indic_arc_challenge,indic_gsm8k,"
+    "indic_ifeval,indic_humaneval,indic_mbpp,indic_math_500,"
+    "indic_aime_2026,indic_frontier_math,wmt24pp"
 )
 
 MODELS = [
-    # English models -> English suites
-    {"id": "qwen3.5-2b", "repo": "Qwen/Qwen3.5-2B", "suites": ENGLISH_SUITES,
-     "template": "thinking", "language_model_only": True},
-    {"id": "gemma-4-e2b-it", "repo": "google/gemma-4-E2B-it", "suites": ENGLISH_SUITES,
-     "template": "thinking", "language_model_only": True},
-    # Indic models -> Indic suites
-    {"id": "dhir-2b", "repo": "zenteiq-ai/Dhir-2B", "suites": INDIC_SUITES,
+    # English models: all suites already published -> nothing to run.
+    # Indic models: only the unpublished cells.
+    {"id": "dhir-2b", "repo": "zenteiq-ai/Dhir-2B", "suites": DHIR2B_MISSING,
      "template": "plain", "language_model_only": False},
-    {"id": "dhir-5b-a1.7b", "repo": "zenteiq-ai/Dhir-5B-A1.7B", "suites": INDIC_SUITES,
+    {"id": "dhir-5b-a1.7b", "repo": "zenteiq-ai/Dhir-5B-A1.7B", "suites": DHIR5B_MISSING,
      "template": "plain", "language_model_only": False},
-    {"id": "krutrim-2-instruct", "repo": "krutrim-ai-labs/Krutrim-2-instruct", "suites": INDIC_SUITES,
+    {"id": "krutrim-2-instruct", "repo": "krutrim-ai-labs/Krutrim-2-instruct", "suites": KRUTRIM_MISSING,
      "template": "plain", "language_model_only": False},
 ]
 
