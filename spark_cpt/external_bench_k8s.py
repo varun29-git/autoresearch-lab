@@ -30,6 +30,7 @@ export AITER_USE_SYSTEM_TRITON=1
 export AITER_JIT_DIR="$WORKDIR/runtime/cache/aiter"
 export TRITON_CACHE_DIR="$WORKDIR/runtime/cache/triton"
 export AWS_DEFAULT_REGION=us-east-1
+export S3_PREFIX="$S3_PREFIX"
 
 python -m pip install -q boto3
 
