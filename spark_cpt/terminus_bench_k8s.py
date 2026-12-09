@@ -18,10 +18,11 @@ BENCH_ROOT = "/data/terminus_bench_20261209"
 S3_PREFIX = "s3://sias-indic-pipeline/scratch/terminus-bench-20261209"
 SUITES = ",".join((
     "math500", "gsm8k", "ifeval",
-    "mmlu", "mmlu_pro", "milu_1_5", "bhashabench", "indic_mmlu_pro",
-    "indic_arc_challenge", "indic_jee_bench", "indic_gsm8k", "indic_math_500",
-    # Prioritize Indic IF / HumanEval / MBPP at the front of the remaining block.
+    "mmlu", "mmlu_pro",
+    # Run the three Indic code/IF suites first among the remaining high-mode work.
     "indic_ifeval", "indic_humaneval", "indic_mbpp",
+    "milu_1_5", "bhashabench", "indic_mmlu_pro",
+    "indic_arc_challenge", "indic_jee_bench", "indic_gsm8k", "indic_math_500",
     "ifbench", "gpqa", "aime2026", "indic_aime_2026", "indic_frontier_math", "wmt24pp",
 ))
 # Hard suites are scored thinking-high only; non-thinking is not informative
