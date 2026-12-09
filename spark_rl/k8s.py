@@ -68,7 +68,14 @@ bench = "terminus-bench-20261209"
 rl = "spark-rl-20261209"
 
 while True:
-    job = batch.read_namespaced_job(bench, ns)
+    try:
+        job = batch.read_namespaced_job(bench, ns)
+    except Exception as error:
+        if getattr(error, "status", None) == 404:
+            print("benchmark job not found; waiting", flush=True)
+            time.sleep(60)
+            continue
+        raise
     conditions = {c.type: c.status for c in (job.status.conditions or [])}
     if conditions.get("Complete") == "True" or conditions.get("Failed") == "True":
         print("benchmark finished:", conditions, flush=True)
