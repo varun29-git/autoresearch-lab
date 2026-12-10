@@ -66,7 +66,8 @@ python -m spark_cpt.external_bench \
   --workdir "$WORKDIR" \
   --ifbench-root "$WORKDIR/IFBench" \
   --cache-dir "$BENCH_ROOT/cache" \
-  --gpu-mem 0.92 --seqs 512
+  --gpu-mem 0.92 --seqs 512 \
+  --only "__ONLY__"
 
 python - <<'PY' || echo "[warn] S3 upload failed"
 import os, boto3
@@ -85,11 +86,12 @@ echo "external benchmark complete"
 
 def job_manifest(name=NAME, *, bench_job=BENCH_JOB, bench_root=BENCH_ROOT,
                  antidoom_workdir=ANTIDOOM_WORKDIR, s3_prefix=S3_PREFIX,
-                 suspend=True):
+                 suspend=True, only=""):
     run = (RUN.replace("__BENCH_JOB__", bench_job)
               .replace("$ANTIDOOM_WORKDIR", antidoom_workdir)
               .replace("$BENCH_ROOT", bench_root)
-              .replace("$S3_PREFIX", s3_prefix))
+              .replace("$S3_PREFIX", s3_prefix)
+              .replace("__ONLY__", only))
     return {
         "apiVersion": "batch/v1",
         "kind": "Job",
@@ -139,8 +141,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--output", required=True)
     parser.add_argument("--suspend", action="store_true", default=True)
+    parser.add_argument("--only", default="", help="comma-separated model ids")
     args = parser.parse_args(argv)
-    manifest = job_manifest(suspend=args.suspend)
+    manifest = job_manifest(suspend=args.suspend, only=args.only)
     Path(args.output).write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps({"output": args.output, "name": NAME}))
     return 0

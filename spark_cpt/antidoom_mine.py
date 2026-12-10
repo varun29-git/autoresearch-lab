@@ -66,6 +66,7 @@ def vllm_engine_kwargs(
     gpu_mem: float = 0.85,
     is_rocm: bool = False,
     supported_args: set[str] | None = None,
+    max_model_len: int = 32768,
 ) -> dict:
     """Build vLLM LLM kwargs tailored for either AMD ROCm (TRITON_ATTN) or NVIDIA CUDA."""
     max_batched = max(8192, min(65536, int(seqs) * 256))
@@ -73,7 +74,7 @@ def vllm_engine_kwargs(
         "model": model,
         "dtype": "bfloat16",
         "trust_remote_code": True,
-        "max_model_len": 32768,
+        "max_model_len": int(max_model_len),
         "gpu_memory_utilization": gpu_mem,
         "enable_prefix_caching": True,
         "max_num_seqs": seqs,
@@ -105,7 +106,7 @@ def vllm_engine_kwargs(
     return kwargs
 
 
-def engine(model, seqs=64, gpu_mem=0.82, worker_id=0):
+def engine(model, seqs=64, gpu_mem=0.82, worker_id=0, max_model_len=32768):
     import torch
     is_rocm = getattr(torch.version, "hip", None) is not None
     if is_rocm:
@@ -123,7 +124,7 @@ def engine(model, seqs=64, gpu_mem=0.82, worker_id=0):
         supported = set(inspect.signature(EngineArgs.__init__).parameters)
     except Exception:
         supported = None
-    return LLM(**vllm_engine_kwargs(model, seqs=seqs, gpu_mem=gpu_mem, is_rocm=is_rocm, supported_args=supported))
+    return LLM(**vllm_engine_kwargs(model, seqs=seqs, gpu_mem=gpu_mem, is_rocm=is_rocm, supported_args=supported, max_model_len=max_model_len))
 
 
 def close_engine(llm):

@@ -284,7 +284,13 @@ def run_worker(args: argparse.Namespace) -> None:
 
     isolate_rocm_worker(shard)
     tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
-    llm = engine(str(args.model), seqs=args.seqs, gpu_mem=args.gpu_mem, worker_id=shard)
+    llm = engine(
+        str(args.model),
+        seqs=args.seqs,
+        gpu_mem=args.gpu_mem,
+        worker_id=shard,
+        max_model_len=getattr(args, "max_model_len", 32768),
+    )
     try:
         for suite in pending:
             try:
@@ -316,7 +322,8 @@ def run_worker(args: argparse.Namespace) -> None:
                         rendered = tok.apply_chat_template(messages, **kwargs)
                     prompts.append(tok.encode(rendered, add_special_tokens=False))
                 req_cap = SUITE_SPECS[suite]["cap"]
-                caps = [max(1, min(req_cap, 32768 - len(ids) - 1)) for ids in prompts]
+                ctx_limit = int(getattr(args, "max_model_len", 32768))
+                caps = [max(1, min(req_cap, ctx_limit - len(ids) - 1)) for ids in prompts]
                 outs = llm.generate(
                     [{"prompt_token_ids": ids} for ids in prompts],
                     [SamplingParams(temperature=0, max_tokens=c, seed=i) for i, c in enumerate(caps)],
@@ -408,6 +415,7 @@ def main() -> None:
     r.add_argument("--shards", type=int, default=1)
     r.add_argument("--seqs", type=int, default=256)
     r.add_argument("--gpu-mem", type=float, default=0.88)
+    r.add_argument("--max-model-len", type=int, default=32768)
     r.add_argument("--thinking", choices=("high", "off"), default="high")
     r.add_argument("--template-mode", choices=("auto", "thinking", "plain"), default="auto")
 
