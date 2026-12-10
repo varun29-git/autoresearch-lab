@@ -183,10 +183,13 @@ def load_replay(tokenizer, tasks_path, pairs_path, max_len=2048):
         p = Path(path)
         if not p.exists():
             continue
-        for line in p.read_text().splitlines():
+        for line in p.read_text().split("\n"):
             if not line.strip():
                 continue
-            rec = json.loads(line)
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
             prompt = rec.get("prompt") or rec.get("instruction") or rec.get("question")
             answer = rec.get("response") or rec.get("output") or rec.get("answer")
             if not prompt or not answer:
