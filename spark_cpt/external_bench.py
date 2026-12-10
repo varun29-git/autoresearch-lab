@@ -55,15 +55,16 @@ MODELS = [
      "template": "plain", "language_model_only": True, "max_model_len": 32768,
      "cap_overrides": {"milu_1_5": 1024, "indic_mmlu_pro": 1024,
                        "indic_arc_challenge": 1024, "belebele": 1024, "mmlu": 1024}},
-    {"id": "qwen3.5-2b", "repo": "Qwen/Qwen3.5-2B", "suites": HEADLINE_SUITES,
-     "template": "plain", "language_model_only": True, "max_model_len": 32768},
     # Sarvam-1 is a base completion model and is not comparable to instruct
-    # models on chat/MCQ, so it is replaced by two instruct models.
-    {"id": "granite-4.2-3b", "repo": "ibm-granite/granite-4.2-3b", "suites": HEADLINE_SUITES,
-     "template": "plain", "language_model_only": False, "max_model_len": 32768},
+    # models on chat/MCQ. Granite 4.2 3B has no Indic languages, so it is
+    # replaced by Indic-capable instruct models.
     {"id": "indicgemma-2b", "repo": "Telugu-LLM-Labs/Indic-gemma-2b-finetuned-sft-Navarasa-2.0",
      "suites": HEADLINE_SUITES, "template": "plain", "language_model_only": False,
      "max_model_len": 8192},
+    {"id": "sarvam-30b", "repo": "sarvamai/sarvam-30b", "suites": HEADLINE_SUITES,
+     "template": "plain", "language_model_only": False, "max_model_len": 32768},
+    {"id": "qwen3.5-2b", "repo": "Qwen/Qwen3.5-2B", "suites": HEADLINE_SUITES,
+     "template": "plain", "language_model_only": True, "max_model_len": 32768},
 ]
 
 
