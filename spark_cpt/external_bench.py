@@ -26,11 +26,11 @@ PARAM1_MISSING = HEADLINE_SUITES
 # Non-thinking models answer MCQs in a few tokens; a 16k cap just lets them
 # ramble and stalls the run. 4k is ample for every headline suite.
 CAP_OVERRIDES: dict[str, int] = {
-    "milu_1_5": 4096,
-    "indic_mmlu_pro": 4096,
-    "indic_arc_challenge": 4096,
-    "belebele": 4096,
-    "mmlu": 4096,
+    "milu_1_5": 1024,
+    "indic_mmlu_pro": 1024,
+    "indic_arc_challenge": 1024,
+    "belebele": 1024,
+    "mmlu": 1024,
 }
 MODELS = [
     # English models: all suites already published -> nothing to run.
