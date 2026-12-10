@@ -117,6 +117,20 @@ def engine(model, seqs=64, gpu_mem=0.82, worker_id=0, max_model_len=32768):
             os.environ["PATH"] = ":".join(prefixes) + ":" + os.environ.get("PATH", "")
         if Path("/usr/local/cuda-13.0/bin/nvcc").exists():
             os.environ["CUDA_HOME"] = "/usr/local/cuda-13.0"
+    # Some custom MoE models (e.g. Dhir-5B) implement their own expert loop and
+    # break when vLLM fuses `self.experts` into a TransformersMoERunner. Force
+    # the dense Transformers backend for those models.
+    if os.environ.get("VLLM_DISABLE_MOE_FUSION", "").strip().lower() in ("1", "true", "yes", "on"):
+        try:
+            from vllm.config.model import ModelConfig as _MC
+            _orig_backend = _MC._get_transformers_backend_cls
+
+            def _no_moe_backend(self):
+                return _orig_backend(self).replace("MoE", "")
+
+            _MC._get_transformers_backend_cls = _no_moe_backend
+        except Exception:
+            pass
     from vllm import LLM
     supported = None
     try:
