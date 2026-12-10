@@ -18,7 +18,7 @@ from pathlib import Path
 # skipped entirely. The Indic models publish some suites; only the gaps run.
 # Headline comparison set only: MILU, Indic-MMLU-Pro, Indic-ARC-Challenge,
 # Belebele, English MMLU. External models run non-thinking.
-HEADLINE_SUITES = "milu_1_5,indic_mmlu_pro,indic_arc_challenge,belebele,mmlu"
+HEADLINE_SUITES = "milu_1_5,indic_mmlu_pro,indic_arc_challenge,belebele,mmlu,indic_gsm8k"
 DHIR2B_MISSING = HEADLINE_SUITES
 DHIR5B_MISSING = HEADLINE_SUITES
 KRUTRIM_MISSING = HEADLINE_SUITES
@@ -31,6 +31,7 @@ CAP_OVERRIDES: dict[str, int] = {
     "indic_arc_challenge": 1024,
     "belebele": 1024,
     "mmlu": 1024,
+    "indic_gsm8k": 4096,
 }
 MODELS = [
     # English models: all suites already published -> nothing to run.
