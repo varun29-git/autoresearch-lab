@@ -39,8 +39,11 @@ MODELS = [
     # max_model_len must not exceed the model's max_position_embeddings.
     {"id": "dhir-2b", "repo": "zenteiq-ai/Dhir-2B", "suites": DHIR2B_MISSING,
      "template": "plain", "language_model_only": False, "max_model_len": 16384},
+    # vLLM V1 fuses the MoE experts and breaks this model's forward; V0 keeps
+    # the model's own expert list.
     {"id": "dhir-5b-a1.7b", "repo": "zenteiq-ai/Dhir-5B-A1.7B", "suites": DHIR5B_MISSING,
-     "template": "plain", "language_model_only": False, "max_model_len": 16384},
+     "template": "plain", "language_model_only": False, "max_model_len": 16384,
+     "env": {"VLLM_USE_V1": "0"}},
     {"id": "param1-2.9b-instruct", "repo": "bharatgenai/Param-1-2.9B-Instruct", "suites": PARAM1_MISSING,
      "template": "plain", "language_model_only": False, "max_model_len": 8192},
     # 12B runs last so the fast 2-3B numbers land first. It rambles badly on
