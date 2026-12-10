@@ -64,6 +64,13 @@ def _run_model(model: dict, args: argparse.Namespace, root: Path) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     env["ANTIDOOM_VLLM_LANGUAGE_MODEL_ONLY"] = "1" if model["language_model_only"] else "0"
+    # Ensure the HF token reaches the subprocess even if the shell export was lost.
+    token_file = Path(args.workdir) / "hf_token"
+    if token_file.is_file():
+        token = token_file.read_text().strip()
+        if token:
+            env["HF_TOKEN"] = token
+            env["HUGGING_FACE_HUB_TOKEN"] = token
     thinking = "high" if model["template"] == "thinking" else "off"
     procs = []
     for shard in (0, 1):
