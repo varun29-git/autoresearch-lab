@@ -31,7 +31,7 @@ CAP_OVERRIDES: dict[str, int] = {
     "indic_arc_challenge": 1024,
     "belebele": 1024,
     "mmlu": 1024,
-    "indic_gsm8k": 4096,
+    "indic_gsm8k": 1024,
 }
 MODELS = [
     # English models: all suites already published -> nothing to run.
