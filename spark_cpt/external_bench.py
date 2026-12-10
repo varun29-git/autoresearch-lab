@@ -23,7 +23,15 @@ DHIR2B_MISSING = HEADLINE_SUITES
 DHIR5B_MISSING = HEADLINE_SUITES
 KRUTRIM_MISSING = HEADLINE_SUITES
 PARAM1_MISSING = HEADLINE_SUITES
-CAP_OVERRIDES: dict[str, int] = {}
+# Non-thinking models answer MCQs in a few tokens; a 16k cap just lets them
+# ramble and stalls the run. 4k is ample for every headline suite.
+CAP_OVERRIDES: dict[str, int] = {
+    "milu_1_5": 4096,
+    "indic_mmlu_pro": 4096,
+    "indic_arc_challenge": 4096,
+    "belebele": 4096,
+    "mmlu": 4096,
+}
 MODELS = [
     # English models: all suites already published -> nothing to run.
     # Indic models: only the unpublished cells.
