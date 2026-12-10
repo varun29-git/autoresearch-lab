@@ -37,6 +37,14 @@ MODELS = [
     # 12B runs last so the fast 2-3B numbers land first.
     {"id": "krutrim-2-instruct", "repo": "krutrim-ai-labs/Krutrim-2-instruct", "suites": KRUTRIM_MISSING,
      "template": "plain", "language_model_only": False, "max_model_len": 32768},
+    # Published English-only models: run the full headline set so every cell
+    # in the comparison table is measured, not copied from a model card.
+    {"id": "gemma-4-e2b-it", "repo": "google/gemma-4-E2B-it", "suites": HEADLINE_SUITES,
+     "template": "plain", "language_model_only": True, "max_model_len": 32768},
+    {"id": "qwen3.5-2b", "repo": "Qwen/Qwen3.5-2B", "suites": HEADLINE_SUITES,
+     "template": "plain", "language_model_only": True, "max_model_len": 32768},
+    {"id": "sarvam-1", "repo": "sarvamai/sarvam-1", "suites": HEADLINE_SUITES,
+     "template": "plain", "language_model_only": False, "max_model_len": 8192},
 ]
 
 
@@ -113,7 +121,15 @@ def main() -> int:
         except Exception as exc:
             results[model["id"]] = {"error": f"{type(exc).__name__}: {exc}"}
             print(f"[external] {model['id']} failed: {exc}", flush=True)
-    (root / "EXTERNAL_SUMMARY.json").write_text(json.dumps(results, indent=2))
+    summary_path = root / "EXTERNAL_SUMMARY.json"
+    merged = {}
+    if summary_path.exists():
+        try:
+            merged = json.loads(summary_path.read_text())
+        except Exception:
+            merged = {}
+    merged.update(results)
+    summary_path.write_text(json.dumps(merged, indent=2))
     print(json.dumps(results, indent=2), flush=True)
     return 0
 
