@@ -310,24 +310,31 @@ def run_worker(args: argparse.Namespace) -> None:
                     all_rows = load_suite_rows(suite, workdir=workdir, ifbench_root=ifbench_root)
                 rows = all_rows[shard::shards]
                 prompts = []
+                prompt_format = getattr(args, "prompt_format", "chat")
                 for row in rows:
-                    messages = [{"role": "user", "content": row["prompt"]}]
-                    kwargs = {"tokenize": False, "add_generation_prompt": True}
-                    if template_mode == "thinking":
-                        kwargs["enable_thinking"] = True
-                        kwargs["reasoning_effort"] = "high"
-                    elif template_mode == "plain":
-                        kwargs["enable_thinking"] = False
-                    else:  # auto
-                        kwargs["enable_thinking"] = thinking
-                        if thinking:
+                    if prompt_format == "alpaca":
+                        rendered = f"### Instruction:\n{row['prompt']}\n\n### Response:\n"
+                    else:
+                        messages = [{"role": "user", "content": row["prompt"]}]
+                        kwargs = {"tokenize": False, "add_generation_prompt": True}
+                        if template_mode == "thinking":
+                            kwargs["enable_thinking"] = True
                             kwargs["reasoning_effort"] = "high"
-                    try:
-                        rendered = tok.apply_chat_template(messages, **kwargs)
-                    except TypeError:
-                        kwargs.pop("enable_thinking", None)
-                        kwargs.pop("reasoning_effort", None)
-                        rendered = tok.apply_chat_template(messages, **kwargs)
+                        elif template_mode == "plain":
+                            kwargs["enable_thinking"] = False
+                        else:  # auto
+                            kwargs["enable_thinking"] = thinking
+                            if thinking:
+                                kwargs["reasoning_effort"] = "high"
+                        try:
+                            rendered = tok.apply_chat_template(messages, **kwargs)
+                        except TypeError:
+                            kwargs.pop("enable_thinking", None)
+                            kwargs.pop("reasoning_effort", None)
+                            rendered = tok.apply_chat_template(messages, **kwargs)
+                        except ValueError:
+                            # Tokenizer has no chat template; use Alpaca format.
+                            rendered = f"### Instruction:\n{row['prompt']}\n\n### Response:\n"
                     prompts.append(tok.encode(rendered, add_special_tokens=False))
                 req_cap = SUITE_SPECS[suite]["cap"]
                 if suite in cap_overrides:
@@ -427,6 +434,7 @@ def main() -> None:
     r.add_argument("--gpu-mem", type=float, default=0.88)
     r.add_argument("--max-model-len", type=int, default=32768)
     r.add_argument("--cap-overrides", default="", help="suite=cap,suite=cap")
+    r.add_argument("--prompt-format", choices=("chat", "alpaca"), default="chat")
     r.add_argument("--thinking", choices=("high", "off"), default="high")
     r.add_argument("--template-mode", choices=("auto", "thinking", "plain"), default="auto")
 
