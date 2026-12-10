@@ -42,9 +42,12 @@ MODELS = [
      "template": "plain", "language_model_only": False, "max_model_len": 16384},
     {"id": "param1-2.9b-instruct", "repo": "bharatgenai/Param-1-2.9B-Instruct", "suites": PARAM1_MISSING,
      "template": "plain", "language_model_only": False, "max_model_len": 8192},
-    # 12B runs last so the fast 2-3B numbers land first.
+    # 12B runs last so the fast 2-3B numbers land first. It rambles badly on
+    # MCQs, so the remaining suites get a 1k cap (MILU already ran at 4k).
     {"id": "krutrim-2-instruct", "repo": "krutrim-ai-labs/Krutrim-2-instruct", "suites": KRUTRIM_MISSING,
-     "template": "plain", "language_model_only": False, "max_model_len": 32768},
+     "template": "plain", "language_model_only": False, "max_model_len": 32768,
+     "cap_overrides": {"milu_1_5": 4096, "indic_mmlu_pro": 1024,
+                       "indic_arc_challenge": 1024, "belebele": 1024, "mmlu": 1024}},
     # Published English-only models: run the full headline set so every cell
     # in the comparison table is measured, not copied from a model card.
     {"id": "gemma-4-e2b-it", "repo": "google/gemma-4-E2B-it", "suites": HEADLINE_SUITES,
@@ -69,7 +72,8 @@ def _run_model(model: dict, args: argparse.Namespace, root: Path) -> dict:
             env["HF_TOKEN"] = token
             env["HUGGING_FACE_HUB_TOKEN"] = token
     thinking = "high" if model["template"] == "thinking" else "off"
-    cap_overrides = ",".join(f"{k}={v}" for k, v in CAP_OVERRIDES.items())
+    caps = model.get("cap_overrides", CAP_OVERRIDES)
+    cap_overrides = ",".join(f"{k}={v}" for k, v in caps.items())
     procs = []
     for shard in (0, 1):
         cmd = [
