@@ -76,6 +76,9 @@ def main():
     ap.add_argument("--alpha", type=int, default=16)
     ap.add_argument("--kl-lambda", type=float, default=1.0)
     ap.add_argument("--identity-repeat", type=int, default=1)
+    ap.add_argument("--max-steps", type=int, default=0)
+    ap.add_argument("--warmup", type=int, default=10)
+    ap.add_argument("--target-modules", default="out_proj,down_proj,v_proj")
     args = ap.parse_args()
 
     from peft import LoraConfig, get_peft_model
@@ -92,7 +95,8 @@ def main():
 
     model = get_peft_model(base, LoraConfig(
         r=args.rank, lora_alpha=args.alpha, lora_dropout=0.05, bias="none",
-        task_type="CAUSAL_LM", target_modules=["out_proj", "down_proj"]))
+        task_type="CAUSAL_LM",
+        target_modules=[m.strip() for m in args.target_modules.split(",") if m.strip()]))
     model.print_trainable_parameters()
     model.gradient_checkpointing_enable()
     model.enable_input_require_grads()
@@ -106,36 +110,48 @@ def main():
                         generator=torch.Generator().manual_seed(1701))
     optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad],
                                   lr=args.lr, betas=(0.9, 0.95), weight_decay=0.0)
-    steps = len(loader)
+    steps_per_epoch = len(loader)
+    total_steps = steps_per_epoch * max(1, args.epochs)
+    if args.max_steps > 0:
+        total_steps = min(total_steps, args.max_steps)
+    warmup = max(1, min(args.warmup, total_steps // 10 or 1))
     scheduler = torch.optim.lr_scheduler.LambdaLR(
-        optimizer, lambda s: min(1.0, (s + 1) / max(10, steps // 10)))
+        optimizer, lambda s: min(1.0, (s + 1) / warmup))
     history = []
     started = time.time()
     model.train()
-    for step, (input_ids, attention, labels) in enumerate(loader, 1):
-        input_ids = input_ids.cuda()
-        attention = attention.cuda()
-        labels = labels.cuda()
-        with torch.no_grad():
-            base_logits = base(input_ids=input_ids, attention_mask=attention).logits
-        out = model(input_ids=input_ids, attention_mask=attention, labels=labels)
-        ce = out.loss
-        kl = tmkl_loss(base_logits, out.logits, labels)
-        loss = ce + args.kl_lambda * kl
-        if not torch.isfinite(loss):
-            raise RuntimeError(f"nonfinite loss at step {step}")
-        loss.backward()
-        norm = torch.nn.utils.clip_grad_norm_(
-            [p for p in model.parameters() if p.requires_grad], 1.0)
-        optimizer.step()
-        scheduler.step()
-        optimizer.zero_grad(set_to_none=True)
-        if step == 1 or step % 5 == 0 or step == steps:
-            event = {"step": step, "steps": steps, "ce": float(ce.detach()),
-                     "kl": float(kl.detach()), "loss": float(loss.detach()),
-                     "grad_norm": float(norm), "seconds": round(time.time() - started, 2)}
-            history.append(event)
-            print(json.dumps(event), flush=True)
+    step = 0
+    for epoch in range(max(1, args.epochs)):
+        for input_ids, attention, labels in loader:
+            step += 1
+            if step > total_steps:
+                break
+            input_ids = input_ids.cuda()
+            attention = attention.cuda()
+            labels = labels.cuda()
+            with torch.no_grad():
+                base_logits = base(input_ids=input_ids, attention_mask=attention).logits
+            out = model(input_ids=input_ids, attention_mask=attention, labels=labels)
+            ce = out.loss
+            kl = tmkl_loss(base_logits, out.logits, labels)
+            loss = ce + args.kl_lambda * kl
+            if not torch.isfinite(loss):
+                raise RuntimeError(f"nonfinite loss at step {step}")
+            loss.backward()
+            norm = torch.nn.utils.clip_grad_norm_(
+                [p for p in model.parameters() if p.requires_grad], 1.0)
+            optimizer.step()
+            scheduler.step()
+            optimizer.zero_grad(set_to_none=True)
+            if step == 1 or step % 10 == 0 or step == total_steps:
+                event = {"step": step, "steps": total_steps, "epoch": epoch + 1,
+                         "ce": float(ce.detach()), "kl": float(kl.detach()),
+                         "loss": float(loss.detach()), "lr": float(scheduler.get_last_lr()[0]),
+                         "grad_norm": float(norm), "seconds": round(time.time() - started, 2)}
+                history.append(event)
+                print(json.dumps(event), flush=True)
+        if step >= total_steps:
+            break
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -148,7 +164,9 @@ def main():
             (out_dir / name).write_bytes(src.read_bytes())
     report = {"stage": "identity_lora_tmkl", "model": args.model, "out": str(out_dir),
               "identity_rows": len(rows), "rank": args.rank, "alpha": args.alpha,
-              "lr": args.lr, "kl_lambda": args.kl_lambda, "steps": steps,
+              "lr": args.lr, "kl_lambda": args.kl_lambda, "steps": step,
+              "epochs": args.epochs, "warmup": warmup,
+              "target_modules": args.target_modules,
               "seconds": round(time.time() - started, 2), "history": history}
     Path(args.report).write_text(json.dumps(report, indent=2))
     print(json.dumps({"done": True, "report": args.report}), flush=True)
