@@ -69,6 +69,8 @@ MODELS = [
     {"id": "qwen3.5-2b", "repo": "Qwen/Qwen3.5-2B", "suites": HEADLINE_SUITES,
      "template": "plain", "language_model_only": True, "max_model_len": 8192,
      "env": {"ANTIDOOM_VLLM_EAGER": "0"}},
+    {"id": "lfm3-1.7b", "repo": "LiquidAI/LFM3-1.7B", "suites": HEADLINE_SUITES,
+     "template": "plain", "language_model_only": False, "max_model_len": 8192},
 ]
 
 
