@@ -61,8 +61,10 @@ MODELS = [
     {"id": "indicgemma-2b", "repo": "Telugu-LLM-Labs/Indic-gemma-2b-finetuned-sft-Navarasa-2.0",
      "suites": HEADLINE_SUITES, "template": "plain", "language_model_only": False,
      "max_model_len": 8192, "prompt_format": "alpaca"},
-    {"id": "sarvam-30b", "repo": "sarvamai/sarvam-30b", "suites": HEADLINE_SUITES,
-     "template": "plain", "language_model_only": False, "max_model_len": 32768},
+    # Sarvam-30B is too large and its scores are already published; Sarvam-1 is
+    # a base completion model, so its row is labeled as not directly comparable.
+    {"id": "sarvam-1", "repo": "sarvamai/sarvam-1", "suites": HEADLINE_SUITES,
+     "template": "plain", "language_model_only": False, "max_model_len": 8192},
     {"id": "qwen3.5-2b", "repo": "Qwen/Qwen3.5-2B", "suites": HEADLINE_SUITES,
      "template": "plain", "language_model_only": True, "max_model_len": 32768},
 ]
