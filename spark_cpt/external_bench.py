@@ -65,8 +65,10 @@ MODELS = [
     # a base completion model, so its row is labeled as not directly comparable.
     {"id": "sarvam-1", "repo": "sarvamai/sarvam-1", "suites": HEADLINE_SUITES,
      "template": "plain", "language_model_only": False, "max_model_len": 8192},
+    # Hybrid Gated DeltaNet + MoE; disable eager so CUDA graphs can be used.
     {"id": "qwen3.5-2b", "repo": "Qwen/Qwen3.5-2B", "suites": HEADLINE_SUITES,
-     "template": "plain", "language_model_only": True, "max_model_len": 32768},
+     "template": "plain", "language_model_only": True, "max_model_len": 8192,
+     "env": {"ANTIDOOM_VLLM_EAGER": "0"}},
 ]
 
 
@@ -75,6 +77,7 @@ def _run_model(model: dict, args: argparse.Namespace, root: Path) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     env["ANTIDOOM_VLLM_LANGUAGE_MODEL_ONLY"] = "1" if model["language_model_only"] else "0"
+    env.update(model.get("env", {}))
     # Ensure the HF token reaches the subprocess even if the shell export was lost.
     token_file = Path(args.workdir) / "hf_token"
     if token_file.is_file():
