@@ -275,6 +275,14 @@ def run_worker(args: argparse.Namespace) -> None:
 
     shard = int(args.shard)
     shards = max(1, int(args.shards))
+    cap_overrides = {}
+    for part in str(getattr(args, "cap_overrides", "") or "").split(","):
+        if "=" in part:
+            key, _, val = part.partition("=")
+            try:
+                cap_overrides[key.strip()] = int(val)
+            except ValueError:
+                pass
     thinking = getattr(args, "thinking", "high") == "high"
     template_mode = getattr(args, "template_mode", "auto")
     pending = [s for s in suites if not (out_dir / f"{s}.json").exists() and not (out_dir / f"{s}_s{shard}.json").exists()]
@@ -322,6 +330,8 @@ def run_worker(args: argparse.Namespace) -> None:
                         rendered = tok.apply_chat_template(messages, **kwargs)
                     prompts.append(tok.encode(rendered, add_special_tokens=False))
                 req_cap = SUITE_SPECS[suite]["cap"]
+                if suite in cap_overrides:
+                    req_cap = cap_overrides[suite]
                 ctx_limit = int(getattr(args, "max_model_len", 32768))
                 caps = [max(1, min(req_cap, ctx_limit - len(ids) - 1)) for ids in prompts]
                 outs = llm.generate(
@@ -416,6 +426,7 @@ def main() -> None:
     r.add_argument("--seqs", type=int, default=256)
     r.add_argument("--gpu-mem", type=float, default=0.88)
     r.add_argument("--max-model-len", type=int, default=32768)
+    r.add_argument("--cap-overrides", default="", help="suite=cap,suite=cap")
     r.add_argument("--thinking", choices=("high", "off"), default="high")
     r.add_argument("--template-mode", choices=("auto", "thinking", "plain"), default="auto")
 

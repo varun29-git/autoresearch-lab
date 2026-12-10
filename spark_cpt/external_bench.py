@@ -16,26 +16,14 @@ from pathlib import Path
 # Only the cells that are NOT already published in the model cards.
 # Qwen3.5-2B and Gemma 4 E2B publish every English suite we run, so they are
 # skipped entirely. The Indic models publish some suites; only the gaps run.
-DHIR2B_MISSING = (
-    "milu_1_5,indic_mmlu_pro,indic_arc_challenge,indic_gsm8k,indic_ifeval,"
-    "indic_humaneval,indic_mbpp,indic_math_500,indic_aime_2026,"
-    "indic_frontier_math,wmt24pp"
-)
-DHIR5B_MISSING = (
-    "indic_mmlu_pro,indic_arc_challenge,indic_gsm8k,indic_ifeval,"
-    "indic_humaneval,indic_mbpp,indic_math_500,indic_aime_2026,"
-    "indic_frontier_math,wmt24pp"
-)
-KRUTRIM_MISSING = (
-    "milu_1_5,belebele,indic_mmlu_pro,indic_arc_challenge,indic_gsm8k,"
-    "indic_ifeval,indic_humaneval,indic_mbpp,indic_math_500,"
-    "indic_aime_2026,indic_frontier_math,wmt24pp"
-)
-PARAM1_MISSING = (
-    "milu_1_5,belebele,indic_mmlu_pro,indic_arc_challenge,indic_gsm8k,"
-    "indic_ifeval,indic_humaneval,indic_mbpp,indic_math_500,"
-    "indic_aime_2026,indic_frontier_math,wmt24pp,xorqa_in,crosssum_in"
-)
+# Headline comparison set only: MILU, Indic-MMLU-Pro, Indic-ARC-Challenge,
+# Belebele, English MMLU. External models run non-thinking.
+HEADLINE_SUITES = "milu_1_5,indic_mmlu_pro,indic_arc_challenge,belebele,mmlu"
+DHIR2B_MISSING = HEADLINE_SUITES
+DHIR5B_MISSING = HEADLINE_SUITES
+KRUTRIM_MISSING = HEADLINE_SUITES
+PARAM1_MISSING = HEADLINE_SUITES
+CAP_OVERRIDES: dict[str, int] = {}
 MODELS = [
     # English models: all suites already published -> nothing to run.
     # Indic models: only the unpublished cells.
@@ -65,6 +53,7 @@ def _run_model(model: dict, args: argparse.Namespace, root: Path) -> dict:
             env["HF_TOKEN"] = token
             env["HUGGING_FACE_HUB_TOKEN"] = token
     thinking = "high" if model["template"] == "thinking" else "off"
+    cap_overrides = ",".join(f"{k}={v}" for k, v in CAP_OVERRIDES.items())
     procs = []
     for shard in (0, 1):
         cmd = [
@@ -81,8 +70,13 @@ def _run_model(model: dict, args: argparse.Namespace, root: Path) -> dict:
             "--gpu-mem", str(args.gpu_mem),
             "--seqs", str(args.seqs),
             "--max-model-len", str(model.get("max_model_len", 32768)),
+            "--cap-overrides", cap_overrides,
         ]
-        procs.append(subprocess.Popen(cmd, env=env))
+        # Pin each shard to its own GPU; without this both land on GPU 1.
+        shard_env = dict(env)
+        shard_env["HIP_VISIBLE_DEVICES"] = str(shard)
+        shard_env["CUDA_VISIBLE_DEVICES"] = str(shard)
+        procs.append(subprocess.Popen(cmd, env=shard_env))
     codes = [p.wait() for p in procs]
     subprocess.run([
         sys.executable, "-m", "spark_cpt.antidoom_v3_confirm", "merge",
