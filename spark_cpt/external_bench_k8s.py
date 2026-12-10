@@ -53,7 +53,13 @@ try:
 except Exception:
     pass
 PY
-if [ -s "$WORKDIR/hf_token" ]; then export HF_TOKEN="$(cat "$WORKDIR/hf_token")"; fi
+if [ -s "$WORKDIR/hf_token" ]; then
+  export HF_TOKEN="$(cat "$WORKDIR/hf_token")"
+  export HUGGING_FACE_HUB_TOKEN="$HF_TOKEN"
+  mkdir -p "$HOME/.cache/huggingface" "$HOME/.huggingface"
+  printf '%s' "$HF_TOKEN" > "$HOME/.cache/huggingface/token"
+  printf '%s' "$HF_TOKEN" > "$HOME/.huggingface/token"
+fi
 
 python -m spark_cpt.external_bench \
   --root "$BENCH_ROOT/external" \
