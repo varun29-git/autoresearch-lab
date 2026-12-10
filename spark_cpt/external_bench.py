@@ -51,7 +51,8 @@ MODELS = [
     {"id": "krutrim-2-instruct", "repo": "krutrim-ai-labs/Krutrim-2-instruct", "suites": KRUTRIM_MISSING,
      "template": "plain", "language_model_only": False, "max_model_len": 32768,
      "cap_overrides": {"milu_1_5": 4096, "indic_mmlu_pro": 1024,
-                       "indic_arc_challenge": 1024, "belebele": 1024, "mmlu": 1024}},
+                       "indic_arc_challenge": 1024, "belebele": 1024, "mmlu": 1024,
+                       "indic_gsm8k": 1024}},
     # Published English-only models: run the full headline set so every cell
     # in the comparison table is measured, not copied from a model card.
     # Gemma rambles badly on MCQs; 1k is enough for a non-thinking answer.
