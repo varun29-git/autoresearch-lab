@@ -233,6 +233,13 @@ def make_letter_scorer() -> Callable[[str, dict[str, Any]], dict[str, bool]]:
         body = answer_text(text)
         boxed = re.findall(r"\\boxed\{([A-Za-z])\}", body)
         pred = boxed[-1].upper() if boxed else None
+        if pred is None:
+            # Fallback for models that answer "The answer is A" or a bare
+            # letter instead of \boxed{A}. Only look at the final answer,
+            # after the last </think> if the model emitted reasoning.
+            tail = body.split("</think>")[-1] if "</think>" in body else body
+            letters = re.findall(r"(?<![A-Za-z])([A-J])(?![A-Za-z])", tail)
+            pred = letters[-1].upper() if letters else None
         gold = str(row.get("answer") or "").strip().upper()
         return {"correct": bool(gold and pred == gold)}
 

@@ -79,6 +79,11 @@ MODELS = [
     {"id": "param2-17b-a2.4b-thinking", "repo": "bharatgenai/Param2-17B-A2.4B-Thinking",
      "suites": HEADLINE_SUITES, "template": "plain", "language_model_only": False,
      "max_model_len": 32768},
+    # Param2 is a thinking model; English MMLU needs thinking mode + the
+    # system message from its card, otherwise the scorer cannot parse it.
+    {"id": "param2-17b-a2.4b-thinking-mmlu", "repo": "bharatgenai/Param2-17B-A2.4B-Thinking",
+     "suites": "mmlu", "template": "thinking", "language_model_only": False,
+     "max_model_len": 32768, "system_prompt": "You are helpful assistant."},
 ]
 
 
@@ -116,6 +121,7 @@ def _run_model(model: dict, args: argparse.Namespace, root: Path) -> dict:
             "--max-model-len", str(model.get("max_model_len", 32768)),
             "--cap-overrides", cap_overrides,
             "--prompt-format", model.get("prompt_format", "chat"),
+            "--system-prompt", model.get("system_prompt", ""),
         ]
         # Pin each shard to its own GPU; without this both land on GPU 1.
         shard_env = dict(env)

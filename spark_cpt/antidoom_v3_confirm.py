@@ -315,7 +315,11 @@ def run_worker(args: argparse.Namespace) -> None:
                     if prompt_format == "alpaca":
                         rendered = f"### Instruction:\n{row['prompt']}\n\n### Response:\n"
                     else:
-                        messages = [{"role": "user", "content": row["prompt"]}]
+                        messages = []
+                        system_prompt = getattr(args, "system_prompt", "")
+                        if system_prompt:
+                            messages.append({"role": "system", "content": system_prompt})
+                        messages.append({"role": "user", "content": row["prompt"]})
                         kwargs = {"tokenize": False, "add_generation_prompt": True}
                         if template_mode == "thinking":
                             kwargs["enable_thinking"] = True
@@ -435,6 +439,7 @@ def main() -> None:
     r.add_argument("--max-model-len", type=int, default=32768)
     r.add_argument("--cap-overrides", default="", help="suite=cap,suite=cap")
     r.add_argument("--prompt-format", choices=("chat", "alpaca"), default="chat")
+    r.add_argument("--system-prompt", default="")
     r.add_argument("--thinking", choices=("high", "off"), default="high")
     r.add_argument("--template-mode", choices=("auto", "thinking", "plain"), default="auto")
 
