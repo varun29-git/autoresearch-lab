@@ -191,7 +191,8 @@ def load_replay(tokenizer, tasks_path, pairs_path, max_len=2048):
             except json.JSONDecodeError:
                 continue
             prompt = rec.get("prompt") or rec.get("instruction") or rec.get("question")
-            answer = rec.get("response") or rec.get("output") or rec.get("answer")
+            answer = (rec.get("response") or rec.get("output") or rec.get("answer")
+                      or rec.get("gold"))
             if not prompt or not answer:
                 continue
             messages = [{"role": "user", "content": str(prompt)}]
