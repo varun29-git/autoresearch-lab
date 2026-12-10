@@ -71,6 +71,10 @@ MODELS = [
      "env": {"ANTIDOOM_VLLM_EAGER": "0"}},
     {"id": "lfm3-1.7b", "repo": "LiquidAI/LFM3-1.7B", "suites": HEADLINE_SUITES,
      "template": "plain", "language_model_only": False, "max_model_len": 8192},
+    # Latest Indic-first model: 30B total / 3.5B active MoE, 11 Indian languages.
+    {"id": "gnani-evon-30b-a3b", "repo": "gnani/gnani-evon-v3.3-30B-A3B",
+     "suites": HEADLINE_SUITES, "template": "plain", "language_model_only": False,
+     "max_model_len": 32768},
 ]
 
 
