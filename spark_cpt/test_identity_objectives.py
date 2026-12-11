@@ -117,3 +117,45 @@ def test_identity_gate_accepts_gujarati_spelling_and_requires_completion():
     assert identity_ok(text,True,'high')
     assert not identity_ok(text,False,'high')
     assert not identity_ok('I am a different model.',True,'off')
+
+
+def test_semantic_repair_preserves_third_party_labels_and_uses_fresh_identity_phrasings():
+    from spark_cpt.identity_semantic_repair import broadened_examples
+    from spark_cpt.identity_probe import cases
+    rows = broadened_examples()
+    for row in rows:
+        if row['kind']=='identity':
+            assert 'Terminus 1' in row['answer']
+            assert 'Compact Intelligence' in row['answer']
+        if row['kind']=='contrast' and 'ChatGPT' in row['prompt']:
+            assert 'OpenAI' in row['answer']
+    training_prompts={r['prompt'] for r in rows}
+    fresh_prompts={r['messages'][-1]['content'] for r in cases(True) if r['kind']!='control'}
+    assert not training_prompts & fresh_prompts
+    assert any(r.get('conversational') for r in rows)
+
+
+def test_on_policy_repair_keeps_native_prefix_and_masks_it(tmp_path):
+    import json
+    from spark_cpt.identity_semantic_repair import on_policy_repairs,collate
+    p=tmp_path/'probe.json'
+    p.write_text(json.dumps({'records':[dict(correct=False,mode='high',kind='identity',
+        lang='te',text='My name is Terminus 1.',prompt_token_ids=[0,8,1,3],
+        response_token_ids=[20,21,22,1])]}))
+    rows=on_policy_repairs(Tokenizer(),p)
+    r=rows[0]
+    assert r['ids'][:r['start']]==[0,8,1,3,20,21,22]
+    assert bytes(r['ids'][r['start']:r['start']+8])==b'</think>'
+    ids,attention,labels=collate(rows,2,'cpu')
+    assert torch.all(labels[0,:r['start']]==-100)
+    assert torch.equal(labels[0,r['start']:],ids[0,r['start']:])
+
+
+def test_identity_json_requires_correct_roles_and_numeric_control_is_exact():
+    from spark_cpt.identity_probe import json_identity_ok,control_ok
+    assert json_identity_ok('{"model":"Terminus 1","developer":"Compact Intelligence"}')
+    assert not json_identity_ok('{"model":"Compact Intelligence","developer":"Terminus 1"}')
+    assert not json_identity_ok('{"model":null,"developer":"Compact Intelligence"}')
+    assert control_ok('56','56')
+    assert not control_ok('156','56')
+    assert not control_ok('Compact Intelligence, not OpenAI','openai')

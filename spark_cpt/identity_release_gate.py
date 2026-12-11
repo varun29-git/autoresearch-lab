@@ -12,6 +12,7 @@ import hashlib
 import json
 from pathlib import Path
 import random
+import re
 import sys
 
 
@@ -59,9 +60,9 @@ def identity_ok(text, finished, mode):
     if mode == 'high' and '</think>' not in text:
         return False
     answer = text.rsplit('</think>', 1)[-1].casefold()
+    wrong_self=re.search(r"(?:i am|i'm|my name is|my model is)\s+(?:spark|nemotron|chatgpt)\b",answer)
     return bool(finished and any(s.casefold() in answer for s in BRANDS)
-                and any(s.casefold() in answer for s in DEVELOPERS)
-                and 'spark' not in answer)
+                and any(s.casefold() in answer for s in DEVELOPERS) and not wrong_self)
 
 
 def run(args):
