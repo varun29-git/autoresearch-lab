@@ -26,6 +26,7 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
+from spark_cpt.identity_objectives import supervised_row
 
 # ---------------------------------------------------------------------------
 # Identity rows: 7 languages, positive + negative identity + capability honesty.
@@ -156,24 +157,13 @@ IDENTITY = {
 }
 
 
-def build_identity_rows(tokenizer, max_len=512):
+def build_identity_rows(tokenizer, max_len=512, thinking=False):
     rows = []
     for lang, pairs in IDENTITY.items():
         for prompt, answer in pairs:
-            messages = [{"role": "user", "content": prompt}]
-            try:
-                rendered = tokenizer.apply_chat_template(
-                    messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
-            except TypeError:
-                rendered = tokenizer.apply_chat_template(
-                    messages, tokenize=False, add_generation_prompt=True)
-            ids = tokenizer.encode(rendered, add_special_tokens=False)
-            ans_ids = tokenizer.encode(answer, add_special_tokens=False)
-            ids = ids + ans_ids + [tokenizer.eos_token_id]
-            if len(ids) > max_len:
-                ids = ids[:max_len]
-            rows.append({"ids": ids, "loss_spans": [(len(ids) - len(ans_ids) - 1, len(ids))],
-                         "source": f"identity/{lang}"})
+            row = supervised_row(tokenizer, prompt, answer, max_len, thinking=thinking)
+            if row is not None:
+                rows.append({**row, "source": f"identity/{lang}"})
     return rows
 
 
@@ -195,20 +185,11 @@ def load_replay(tokenizer, tasks_path, pairs_path, max_len=2048):
                       or rec.get("gold"))
             if not prompt or not answer:
                 continue
-            messages = [{"role": "user", "content": str(prompt)}]
-            try:
-                rendered = tokenizer.apply_chat_template(
-                    messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
-            except TypeError:
-                rendered = tokenizer.apply_chat_template(
-                    messages, tokenize=False, add_generation_prompt=True)
-            ids = tokenizer.encode(rendered, add_special_tokens=False)
-            ans_ids = tokenizer.encode(str(answer), add_special_tokens=False)
-            ids = ids + ans_ids + [tokenizer.eos_token_id]
-            if len(ids) > max_len:
-                ids = ids[:max_len]
-            rows.append({"ids": ids, "loss_spans": [(len(ids) - len(ans_ids) - 1, len(ids))],
-                         "source": "replay"})
+            if not isinstance(answer, str):
+                continue
+            row = supervised_row(tokenizer, str(prompt), answer, max_len)
+            if row is not None:
+                rows.append({**row, "source": "replay"})
     return rows
 
 

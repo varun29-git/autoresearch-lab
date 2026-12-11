@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import time
 from pathlib import Path
@@ -29,6 +30,7 @@ from torch.utils.data import DataLoader
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
 from spark_cpt.identity_sft import IDENTITY
+from spark_cpt.identity_objectives import masked_ce, masked_kl, reference_logits, supervised_row
 
 # Extra English phrasings: adversarial, ownership, model-family, self-description.
 IDENTITY_EXTRA_EN = [
@@ -56,32 +58,9 @@ def build_identity_rows(tokenizer, max_len, thinking=False):
 
 
 def _row(tokenizer, prompt, answer, max_len, kind, lang, thinking=False):
-    messages = [{"role": "user", "content": prompt}]
-    kw = {"tokenize": False, "add_generation_prompt": True}
-    if thinking:
-        kw["enable_thinking"] = True
-        kw["reasoning_effort"] = "high"
-    else:
-        kw["enable_thinking"] = False
-    try:
-        rendered = tokenizer.apply_chat_template(messages, **kw)
-    except TypeError:
-        kw.pop("enable_thinking", None)
-        kw.pop("reasoning_effort", None)
-        rendered = tokenizer.apply_chat_template(messages, **kw)
-    prompt_ids = tokenizer.encode(rendered, add_special_tokens=False)
-    ans_ids = tokenizer.encode(answer, add_special_tokens=False)
-    # Keep the prompt intact; truncate the response to fit max_len.
-    if len(prompt_ids) >= max_len - 1:
-        prompt_ids = prompt_ids[-(max_len - 2):]
-    budget = max_len - len(prompt_ids) - 1
-    if budget <= 0:
-        return None
-    if len(ans_ids) > budget:
-        ans_ids = ans_ids[:budget]
-    ids = prompt_ids + ans_ids + [tokenizer.eos_token_id]
-    return {"ids": ids, "loss_spans": [(len(prompt_ids), len(ids))],
-            "kind": kind, "lang": lang}
+    row = supervised_row(tokenizer, prompt, answer, max_len, thinking=thinking,
+                         raw_response=kind == 'replay')
+    return {**row, "kind": kind, "lang": lang} if row is not None else None
 
 
 def load_replay(tokenizer, path, max_len):
@@ -98,7 +77,12 @@ def load_replay(tokenizer, path, max_len):
         response = rec.get("response")
         if not prompt or not response:
             continue
-        row = _row(tokenizer, prompt, response, max_len, "replay", rec.get("lang", "en"))
+        # A thinking generation belongs under its original open-think prefix.
+        mode = rec.get('thinking', rec.get('mode', False))
+        thinking = mode is True or mode in ('high', 'low', 'on', 'thinking')
+        if rec.get('finish_reason') in ('length', 'max_tokens') or rec.get('finished') is False:
+            continue
+        row = _row(tokenizer, prompt, response, max_len, "replay", rec.get("lang", "en"), thinking)
         if row is None:
             continue
         row["domain"] = rec.get("domain", "replay")
@@ -123,54 +107,33 @@ def collate(rows, pad_id):
 
 
 class StratifiedBatchSampler(torch.utils.data.Sampler):
-    """Each batch has exactly one identity row and (batch_size-1) replay rows."""
+    """Honor the epoch-level identity fraction, including batches with no identity."""
 
-    def __init__(self, identity_idx, replay_idx, batch_size, seed=1701):
+    def __init__(self, identity_idx, replay_idx, batch_size, seed=1701, identity_frac=0.05):
         self.identity_idx = list(identity_idx)
         self.replay_idx = list(replay_idx)
         self.batch_size = batch_size
         self.seed = seed
-        self.n_batches = max(1, len(self.replay_idx) // max(1, batch_size - 1))
+        if not self.identity_idx or not self.replay_idx or batch_size < 1 or not 0 < identity_frac < 1:
+            raise ValueError('need nonempty identity/replay pools, positive batch, and 0 < identity_frac < 1')
+        self.identity_count = max(1, round(len(self.replay_idx) * identity_frac / (1 - identity_frac)))
+        self.n_batches = math.ceil((len(self.replay_idx) + self.identity_count) / batch_size)
+        self.epoch = 0
 
     def __iter__(self):
-        rng = random.Random(self.seed)
+        rng = random.Random(self.seed + self.epoch)
+        self.epoch += 1
         id_pool = self.identity_idx[:]
         rp_pool = self.replay_idx[:]
         rng.shuffle(id_pool)
         rng.shuffle(rp_pool)
-        id_i = rp_i = 0
-        for _ in range(self.n_batches):
-            batch = [id_pool[id_i % len(id_pool)]]
-            id_i += 1
-            for _ in range(self.batch_size - 1):
-                batch.append(rp_pool[rp_i % len(rp_pool)])
-                rp_i += 1
-            yield batch
+        combined = rp_pool + [id_pool[i % len(id_pool)] for i in range(self.identity_count)]
+        rng.shuffle(combined)
+        for start in range(0, len(combined), self.batch_size):
+            yield combined[start:start + self.batch_size]
 
     def __len__(self):
         return self.n_batches
-
-
-def masked_ce(logits, labels):
-    shift_logits = logits[..., :-1, :].contiguous()
-    shift_labels = labels[..., 1:].contiguous()
-    mask = shift_labels != -100
-    if not mask.any():
-        return torch.zeros((), device=logits.device)
-    return torch.nn.functional.cross_entropy(
-        shift_logits[mask].float(), shift_labels[mask], reduction="mean")
-
-
-def masked_kl(base_logits, adapted_logits, labels, eps=1e-8):
-    shift_base = base_logits[..., :-1, :].contiguous()
-    shift_adapted = adapted_logits[..., :-1, :].contiguous()
-    shift_labels = labels[..., 1:].contiguous()
-    mask = shift_labels != -100
-    if not mask.any():
-        return torch.zeros((), device=adapted_logits.device)
-    b = torch.log_softmax(shift_base[mask].float(), dim=-1)
-    a = torch.log_softmax(shift_adapted[mask].float(), dim=-1)
-    return (b.exp() * (b - a)).sum(-1).mean()
 
 
 def main():
@@ -189,10 +152,11 @@ def main():
     ap.add_argument("--kl-lambda", type=float, default=1.0)
     ap.add_argument("--identity-frac", type=float, default=0.05)
     ap.add_argument("--warmup", type=int, default=10)
-    ap.add_argument("--target-modules", default="out_proj,down_proj,v_proj")
+    ap.add_argument("--target-modules", default="out_proj,down_proj")
     ap.add_argument("--thinking", action="store_true",
                     help="render identity rows with enable_thinking=True")
     args = ap.parse_args()
+    torch.manual_seed(1701)
 
     from peft import LoraConfig, get_peft_model
 
@@ -207,7 +171,7 @@ def main():
         p.requires_grad_(False)
 
     model = get_peft_model(base, LoraConfig(
-        r=args.rank, lora_alpha=args.alpha, lora_dropout=0.05, bias="none",
+        r=args.rank, lora_alpha=args.alpha, lora_dropout=0.0, bias="none",
         task_type="CAUSAL_LM",
         target_modules=[m.strip() for m in args.target_modules.split(",") if m.strip()]))
     model.print_trainable_parameters()
@@ -222,10 +186,10 @@ def main():
     id_idx = list(range(len(identity)))
     rp_idx = list(range(len(identity), len(rows)))
     print(json.dumps({"identity_rows": len(identity), "replay_rows": len(replay),
-                      "identity_frac": round(1.0 / args.batch, 4),
+                      "requested_identity_frac": args.identity_frac,
                       "total_rows": len(rows)}), flush=True)
 
-    sampler = StratifiedBatchSampler(id_idx, rp_idx, args.batch)
+    sampler = StratifiedBatchSampler(id_idx, rp_idx, args.batch, identity_frac=args.identity_frac)
     loader = DataLoader(rows, batch_sampler=sampler,
                         collate_fn=lambda b: collate(b, tokenizer.pad_token_id or 0))
     optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad],
@@ -243,9 +207,9 @@ def main():
     step = 0
     for epoch in range(max(1, args.epochs)):
         for input_ids, attention, labels, kinds in loader:
-            step += 1
-            if step > total_steps:
+            if step >= total_steps:
                 break
+            step += 1
             input_ids = input_ids.cuda()
             attention = attention.cuda()
             labels = labels.cuda()
@@ -255,17 +219,18 @@ def main():
             id_labels[~id_mask] = -100
             rp_labels = labels.clone()
             rp_labels[~rp_mask] = -100
-            with torch.no_grad():
-                base_logits = base(input_ids=input_ids, attention_mask=attention).logits
+            base_logits = reference_logits(model, input_ids=input_ids, attention_mask=attention)
             out = model(input_ids=input_ids, attention_mask=attention)
             ce = masked_ce(out.logits, id_labels)
             kl = masked_kl(base_logits, out.logits, rp_labels)
-            loss = ce + args.kl_lambda * kl
+            id_fraction = float(id_mask.float().mean())
+            loss = id_fraction * ce + args.kl_lambda * (1.0 - id_fraction) * kl
             if not torch.isfinite(loss):
                 raise RuntimeError(f"nonfinite loss at step {step}")
             loss.backward()
             norm = torch.nn.utils.clip_grad_norm_(
-                [p for p in model.parameters() if p.requires_grad], 1.0)
+                [p for p in model.parameters() if p.requires_grad], 1.0,
+                error_if_nonfinite=True)
             optimizer.step()
             scheduler.step()
             optimizer.zero_grad(set_to_none=True)
@@ -290,7 +255,7 @@ def main():
             (out_dir / name).write_bytes(src.read_bytes())
     report = {"stage": "identity_replay_kl", "model": args.model, "out": str(out_dir),
               "identity_rows": len(identity), "replay_rows": len(replay),
-              "identity_frac": round(1.0 / args.batch, 4),
+              "identity_frac": sampler.identity_count / (len(replay) + sampler.identity_count),
               "rank": args.rank, "alpha": args.alpha, "lr": args.lr,
               "kl_lambda": args.kl_lambda, "steps": step, "epochs": args.epochs,
               "warmup": warmup, "target_modules": args.target_modules,

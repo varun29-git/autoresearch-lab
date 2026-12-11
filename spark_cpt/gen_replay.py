@@ -179,7 +179,7 @@ def main():
               gpu_memory_utilization=args.gpu_mem,
               max_model_len=args.max_model_len, tensor_parallel_size=1)
     params = SamplingParams(temperature=args.temperature, top_p=args.top_p,
-                            max_tokens=args.max_tokens, skip_special_tokens=True)
+                            max_tokens=args.max_tokens, skip_special_tokens=False)
     outs = llm.generate(prompts, params, use_tqdm=True)
 
     out_path = Path(args.out)
@@ -192,6 +192,10 @@ def main():
                 continue
             rec = dict(r)
             rec["response"] = text
+            rec["thinking"] = "high" if args.thinking else "off"
+            rec["finish_reason"] = o.outputs[0].finish_reason
+            rec["finished"] = o.outputs[0].finish_reason == 'stop'
+            rec["response_token_ids"] = list(o.outputs[0].token_ids)
             handle.write(json.dumps(rec, ensure_ascii=False) + "\n")
             kept += 1
     print(json.dumps({"done": True, "out": str(out_path), "rows": kept}), flush=True)

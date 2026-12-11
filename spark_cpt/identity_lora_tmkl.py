@@ -3,8 +3,8 @@
 TMKL (arXiv 2605.29498) removes the supervised target token from both the
 frozen base and the adapted distribution, renormalizes the remaining
 vocabulary, and applies KL only over the non-target tokens. That lets the
-adapter learn the identity answer while keeping every other token preference
-close to the base model, which is what prevents the GSM8K collapse.
+adapter learn the identity answer while constraining other token preferences.
+This is a regularizer, not a guarantee against capability regression.
 
 Usage:
     python -m spark_cpt.identity_lora_tmkl \
@@ -26,27 +26,11 @@ from torch.utils.data import DataLoader
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
 from spark_cpt.identity_sft import IDENTITY, build_identity_rows
+from spark_cpt.identity_objectives import masked_kl, reference_logits
 
 
 def tmkl_loss(base_logits, adapted_logits, labels, eps=1e-8):
-    mask = labels != -100
-    if not mask.any():
-        return torch.zeros((), device=adapted_logits.device)
-    b = base_logits[mask].float()
-    a = adapted_logits[mask].float()
-    y = labels[mask]
-    b_p = torch.softmax(b, dim=-1)
-    a_p = torch.softmax(a, dim=-1)
-    b_y = b_p.gather(1, y[:, None]).squeeze(1)
-    a_y = a_p.gather(1, y[:, None]).squeeze(1)
-    b_nt = b_p.clone()
-    b_nt.scatter_(1, y[:, None], 0.0)
-    b_nt = b_nt / (1.0 - b_y[:, None]).clamp_min(eps)
-    a_nt = a_p.clone()
-    a_nt.scatter_(1, y[:, None], 0.0)
-    a_nt = a_nt / (1.0 - a_y[:, None]).clamp_min(eps)
-    kl = (b_nt * (torch.log(b_nt + eps) - torch.log(a_nt + eps))).sum(-1).mean()
-    return kl
+    return masked_kl(base_logits, adapted_logits, labels, target_masked=True)
 
 
 def collate(rows, pad_id):
@@ -78,8 +62,10 @@ def main():
     ap.add_argument("--identity-repeat", type=int, default=1)
     ap.add_argument("--max-steps", type=int, default=0)
     ap.add_argument("--warmup", type=int, default=10)
-    ap.add_argument("--target-modules", default="out_proj,down_proj,v_proj")
+    ap.add_argument("--target-modules", default="out_proj,down_proj")
+    ap.add_argument("--thinking", action="store_true")
     args = ap.parse_args()
+    torch.manual_seed(1701)
 
     from peft import LoraConfig, get_peft_model
 
@@ -94,14 +80,17 @@ def main():
         p.requires_grad_(False)
 
     model = get_peft_model(base, LoraConfig(
-        r=args.rank, lora_alpha=args.alpha, lora_dropout=0.05, bias="none",
+        r=args.rank, lora_alpha=args.alpha, lora_dropout=0.0, bias="none",
         task_type="CAUSAL_LM",
         target_modules=[m.strip() for m in args.target_modules.split(",") if m.strip()]))
     model.print_trainable_parameters()
     model.gradient_checkpointing_enable()
     model.enable_input_require_grads()
 
-    rows = build_identity_rows(tokenizer, max_len=args.max_len) * args.identity_repeat
+    rows = build_identity_rows(tokenizer, max_len=args.max_len,
+                               thinking=args.thinking) * args.identity_repeat
+    if not rows:
+        raise ValueError('no complete identity examples fit --max-len')
     random.Random(1701).shuffle(rows)
     print(json.dumps({"identity_rows": len(rows)}), flush=True)
 
@@ -123,14 +112,14 @@ def main():
     step = 0
     for epoch in range(max(1, args.epochs)):
         for input_ids, attention, labels in loader:
-            step += 1
-            if step > total_steps:
+            if step >= total_steps:
                 break
+            step += 1
             input_ids = input_ids.cuda()
             attention = attention.cuda()
             labels = labels.cuda()
-            with torch.no_grad():
-                base_logits = base(input_ids=input_ids, attention_mask=attention).logits
+            base_logits = reference_logits(model, input_ids=input_ids,
+                                           attention_mask=attention)
             out = model(input_ids=input_ids, attention_mask=attention, labels=labels)
             ce = out.loss
             kl = tmkl_loss(base_logits, out.logits, labels)
@@ -139,7 +128,8 @@ def main():
                 raise RuntimeError(f"nonfinite loss at step {step}")
             loss.backward()
             norm = torch.nn.utils.clip_grad_norm_(
-                [p for p in model.parameters() if p.requires_grad], 1.0)
+                [p for p in model.parameters() if p.requires_grad], 1.0,
+                error_if_nonfinite=True)
             optimizer.step()
             scheduler.step()
             optimizer.zero_grad(set_to_none=True)
