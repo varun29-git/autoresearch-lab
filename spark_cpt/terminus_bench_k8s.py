@@ -15,7 +15,7 @@ IMAGE = "vllm/vllm-openai-rocm:v0.32.0"
 NAME = "terminus-bench-20261209"
 ANTIDOOM_WORKDIR = "/data/antidoom_v3_20261208"
 BENCH_ROOT = "/data/terminus_bench_20261209"
-S3_PREFIX = "s3://sias-indic-pipeline/scratch/terminus-bench-20261209"
+S3_PREFIX = "s3://ci-sias-indic-pipeline/scratch/terminus-bench-20261209"
 SUITES = ",".join((
     "math500", "gsm8k", "ifeval",
     "mmlu", "mmlu_pro",
@@ -75,7 +75,7 @@ python - <<'PY'
 import boto3, os
 try:
     token = boto3.client("s3").get_object(
-        Bucket="sias-indic-pipeline", Key="scratch/eval-hf-token")["Body"].read().decode().strip()
+        Bucket="ci-sias-indic-pipeline", Key="scratch/eval-hf-token")["Body"].read().decode().strip()
     with open(os.environ["WORKDIR"] + "/hf_token", "w") as handle:
         handle.write(token)
 except Exception:

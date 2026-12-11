@@ -18,7 +18,7 @@ BENCH_JOB = "terminus-bench-20261209"
 NAMESPACE = "sias"
 WORKDIR = "/data/spark_rl_2026"
 ANTIDOOM_WORKDIR = "/data/antidoom_v3_20261208"
-CODE_S3 = "s3://sias-indic-pipeline/scratch/spark-rl-20261208/code.tar.gz"
+CODE_S3 = "s3://ci-sias-indic-pipeline/scratch/spark-rl-20261208/code.tar.gz"
 BENCH_SUMMARY = "scratch/terminus-bench-20261209/results/SUMMARY.json"
 
 RL_RUN = r'''
@@ -44,7 +44,7 @@ python -m pip install -q boto3
 python - <<'PY'
 import boto3
 s3 = boto3.client("s3")
-s3.download_file("sias-indic-pipeline", "scratch/spark-rl-20261208/code.tar.gz",
+s3.download_file("ci-sias-indic-pipeline", "scratch/spark-rl-20261208/code.tar.gz",
                  "/data/spark_rl_2026/code.tar.gz")
 PY
 tar -xzf "$WORKDIR/code.tar.gz" -C "$REPO_DIR"
@@ -84,7 +84,7 @@ while True:
 
 try:
     boto3.client("s3").head_object(
-        Bucket="sias-indic-pipeline",
+        Bucket="ci-sias-indic-pipeline",
         Key="scratch/terminus-bench-20261209/results/SUMMARY.json")
     print("benchmark summary present", flush=True)
 except Exception as error:

@@ -7,7 +7,7 @@ import time
 
 import boto3
 
-BUCKET = "sias-indic-pipeline"
+BUCKET = "ci-sias-indic-pipeline"
 SRC = "scratch/repaired-opd-ab-20261207/"
 DST = "eval-artifacts/repaired-opd-ab-20261207/"
 HERE = Path(__file__).resolve().parent

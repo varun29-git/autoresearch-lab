@@ -12,7 +12,7 @@ import botocore.exceptions
 
 import boto3
 
-BUCKET = "sias-indic-pipeline"
+BUCKET = "ci-sias-indic-pipeline"
 PREFIX = "scratch/repaired-opd-ab-20261207"
 HERE = Path(__file__).resolve().parent
 

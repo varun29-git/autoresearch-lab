@@ -2,7 +2,7 @@
 
 The scheduler keeps at most ``--concurrency`` instances running and refills as
 they terminate. It never launches H100 and never trains. Results land under
-``s3://sias-indic-pipeline/<prefix>/<tag>/out/``.
+``s3://ci-sias-indic-pipeline/<prefix>/<tag>/out/``.
 """
 from __future__ import annotations
 

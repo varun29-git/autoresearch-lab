@@ -17,7 +17,7 @@ import tarfile
 
 import boto3
 
-BUCKET = "sias-indic-pipeline"
+BUCKET = "ci-sias-indic-pipeline"
 PREFIX = "scratch/repaired-opd-antidoom-20261207"
 TAGS = (
     "mmlu-a", "mmlu-b", "gsm-en", "gsm-indic-a", "gsm-indic-b", "math500-32k",
