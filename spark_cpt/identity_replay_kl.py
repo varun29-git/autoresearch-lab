@@ -45,24 +45,30 @@ IDENTITY_EXTRA_EN = [
 ]
 
 
-def build_identity_rows(tokenizer, max_len):
+def build_identity_rows(tokenizer, max_len, thinking=False):
     rows = []
     for lang, pairs in IDENTITY.items():
         for prompt, answer in pairs:
-            rows.append(_row(tokenizer, prompt, answer, max_len, "identity", lang))
+            rows.append(_row(tokenizer, prompt, answer, max_len, "identity", lang, thinking))
     for prompt, answer in IDENTITY_EXTRA_EN:
-        rows.append(_row(tokenizer, prompt, answer, max_len, "identity", "en"))
+        rows.append(_row(tokenizer, prompt, answer, max_len, "identity", "en", thinking))
     return [r for r in rows if r is not None]
 
 
-def _row(tokenizer, prompt, answer, max_len, kind, lang):
+def _row(tokenizer, prompt, answer, max_len, kind, lang, thinking=False):
     messages = [{"role": "user", "content": prompt}]
+    kw = {"tokenize": False, "add_generation_prompt": True}
+    if thinking:
+        kw["enable_thinking"] = True
+        kw["reasoning_effort"] = "high"
+    else:
+        kw["enable_thinking"] = False
     try:
-        rendered = tokenizer.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+        rendered = tokenizer.apply_chat_template(messages, **kw)
     except TypeError:
-        rendered = tokenizer.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True)
+        kw.pop("enable_thinking", None)
+        kw.pop("reasoning_effort", None)
+        rendered = tokenizer.apply_chat_template(messages, **kw)
     prompt_ids = tokenizer.encode(rendered, add_special_tokens=False)
     ans_ids = tokenizer.encode(answer, add_special_tokens=False)
     # Keep the prompt intact; truncate the response to fit max_len.
@@ -184,6 +190,8 @@ def main():
     ap.add_argument("--identity-frac", type=float, default=0.05)
     ap.add_argument("--warmup", type=int, default=10)
     ap.add_argument("--target-modules", default="out_proj,down_proj,v_proj")
+    ap.add_argument("--thinking", action="store_true",
+                    help="render identity rows with enable_thinking=True")
     args = ap.parse_args()
 
     from peft import LoraConfig, get_peft_model
@@ -206,7 +214,7 @@ def main():
     model.gradient_checkpointing_enable()
     model.enable_input_require_grads()
 
-    identity = build_identity_rows(tokenizer, args.max_len)
+    identity = build_identity_rows(tokenizer, args.max_len, thinking=args.thinking)
     replay = load_replay(tokenizer, args.replay, args.max_len)
     if not replay:
         raise SystemExit("no replay rows")

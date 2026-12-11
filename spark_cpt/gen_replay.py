@@ -139,6 +139,8 @@ def main():
     ap.add_argument("--max-tokens", type=int, default=2048)
     ap.add_argument("--temperature", type=float, default=0.6)
     ap.add_argument("--top-p", type=float, default=0.95)
+    ap.add_argument("--thinking", action="store_true",
+                    help="render with enable_thinking=True and reasoning_effort=high")
     ap.add_argument("--gpu-mem", type=float, default=0.90)
     ap.add_argument("--max-model-len", type=int, default=8192)
     args = ap.parse_args()
@@ -159,12 +161,18 @@ def main():
     prompts = []
     for r in rows:
         msgs = [{"role": "user", "content": r["prompt"]}]
+        kw = {"tokenize": False, "add_generation_prompt": True}
+        if args.thinking:
+            kw["enable_thinking"] = True
+            kw["reasoning_effort"] = "high"
+        else:
+            kw["enable_thinking"] = False
         try:
-            rendered = tok.apply_chat_template(
-                msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+            rendered = tok.apply_chat_template(msgs, **kw)
         except TypeError:
-            rendered = tok.apply_chat_template(
-                msgs, tokenize=False, add_generation_prompt=True)
+            kw.pop("enable_thinking", None)
+            kw.pop("reasoning_effort", None)
+            rendered = tok.apply_chat_template(msgs, **kw)
         prompts.append(rendered)
 
     llm = LLM(model=args.model, trust_remote_code=True, dtype="bfloat16",
