@@ -11,7 +11,7 @@ set -uo pipefail
 WORKDIR="${WORKDIR:-/data/spark_rl_2026}"
 REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 PY="${PY:-$WORKDIR/venv/bin/python}"
-BUCKET="${BUCKET:-nemotron-training-data-us-east-1}"
+BUCKET="${BUCKET:-ci-sias-indic-pipeline}"
 RELEASE_PREFIX="${RELEASE_PREFIX:-spark-cpt/antidoom-opd-20261206/release-format-20261206/model/}"
 ANTIDOOM_WORKDIR="${ANTIDOOM_WORKDIR:-/data/antidoom_v3_20261208}"
 USE_ANTIDOOM_SELECTED="${USE_ANTIDOOM_SELECTED:-1}"

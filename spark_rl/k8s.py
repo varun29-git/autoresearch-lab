@@ -26,7 +26,7 @@ set -euo pipefail
 export WORKDIR="/data/spark_rl_2026"
 export REPO_DIR="$WORKDIR/repo"
 export PY="$WORKDIR/venv/bin/python"
-export BUCKET="nemotron-training-data-us-east-1"
+export BUCKET="ci-sias-indic-pipeline"
 export ANTIDOOM_WORKDIR="/data/antidoom_v3_20261208"
 export ALLOW_UNPASSED_ANTIDOOM=0
 export USE_ANTIDOOM_SELECTED=1
