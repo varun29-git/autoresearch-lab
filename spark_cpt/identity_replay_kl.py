@@ -63,12 +63,18 @@ def _row(tokenizer, prompt, answer, max_len, kind, lang):
     except TypeError:
         rendered = tokenizer.apply_chat_template(
             messages, tokenize=False, add_generation_prompt=True)
-    ids = tokenizer.encode(rendered, add_special_tokens=False)
+    prompt_ids = tokenizer.encode(rendered, add_special_tokens=False)
     ans_ids = tokenizer.encode(answer, add_special_tokens=False)
-    ids = ids + ans_ids + [tokenizer.eos_token_id]
-    if len(ids) > max_len:
-        ids = ids[:max_len]
-    return {"ids": ids, "loss_spans": [(len(ids) - len(ans_ids) - 1, len(ids))],
+    # Keep the prompt intact; truncate the response to fit max_len.
+    if len(prompt_ids) >= max_len - 1:
+        prompt_ids = prompt_ids[-(max_len - 2):]
+    budget = max_len - len(prompt_ids) - 1
+    if budget <= 0:
+        return None
+    if len(ans_ids) > budget:
+        ans_ids = ans_ids[:budget]
+    ids = prompt_ids + ans_ids + [tokenizer.eos_token_id]
+    return {"ids": ids, "loss_spans": [(len(prompt_ids), len(ids))],
             "kind": kind, "lang": lang}
 
 
@@ -87,6 +93,8 @@ def load_replay(tokenizer, path, max_len):
         if not prompt or not response:
             continue
         row = _row(tokenizer, prompt, response, max_len, "replay", rec.get("lang", "en"))
+        if row is None:
+            continue
         row["domain"] = rec.get("domain", "replay")
         rows.append(row)
     return rows
@@ -108,20 +116,54 @@ def collate(rows, pad_id):
     return input_ids, attention, labels, kinds
 
 
+class StratifiedBatchSampler(torch.utils.data.Sampler):
+    """Each batch has exactly one identity row and (batch_size-1) replay rows."""
+
+    def __init__(self, identity_idx, replay_idx, batch_size, seed=1701):
+        self.identity_idx = list(identity_idx)
+        self.replay_idx = list(replay_idx)
+        self.batch_size = batch_size
+        self.seed = seed
+        self.n_batches = max(1, len(self.replay_idx) // max(1, batch_size - 1))
+
+    def __iter__(self):
+        rng = random.Random(self.seed)
+        id_pool = self.identity_idx[:]
+        rp_pool = self.replay_idx[:]
+        rng.shuffle(id_pool)
+        rng.shuffle(rp_pool)
+        id_i = rp_i = 0
+        for _ in range(self.n_batches):
+            batch = [id_pool[id_i % len(id_pool)]]
+            id_i += 1
+            for _ in range(self.batch_size - 1):
+                batch.append(rp_pool[rp_i % len(rp_pool)])
+                rp_i += 1
+            yield batch
+
+    def __len__(self):
+        return self.n_batches
+
+
 def masked_ce(logits, labels):
-    mask = labels != -100
+    shift_logits = logits[..., :-1, :].contiguous()
+    shift_labels = labels[..., 1:].contiguous()
+    mask = shift_labels != -100
     if not mask.any():
         return torch.zeros((), device=logits.device)
     return torch.nn.functional.cross_entropy(
-        logits[mask].float(), labels[mask], reduction="mean")
+        shift_logits[mask].float(), shift_labels[mask], reduction="mean")
 
 
 def masked_kl(base_logits, adapted_logits, labels, eps=1e-8):
-    mask = labels != -100
+    shift_base = base_logits[..., :-1, :].contiguous()
+    shift_adapted = adapted_logits[..., :-1, :].contiguous()
+    shift_labels = labels[..., 1:].contiguous()
+    mask = shift_labels != -100
     if not mask.any():
         return torch.zeros((), device=adapted_logits.device)
-    b = torch.log_softmax(base_logits[mask].float(), dim=-1)
-    a = torch.log_softmax(adapted_logits[mask].float(), dim=-1)
+    b = torch.log_softmax(shift_base[mask].float(), dim=-1)
+    a = torch.log_softmax(shift_adapted[mask].float(), dim=-1)
     return (b.exp() * (b - a)).sum(-1).mean()
 
 
@@ -168,19 +210,16 @@ def main():
     replay = load_replay(tokenizer, args.replay, args.max_len)
     if not replay:
         raise SystemExit("no replay rows")
-    # Repeat identity rows so they are ~identity_frac of the run.
-    target_identity = max(1, int(len(replay) * args.identity_frac / (1.0 - args.identity_frac)))
-    reps = max(1, target_identity // max(1, len(identity)))
-    identity = identity * reps
     rows = identity + replay
-    random.Random(1701).shuffle(rows)
+    id_idx = list(range(len(identity)))
+    rp_idx = list(range(len(identity), len(rows)))
     print(json.dumps({"identity_rows": len(identity), "replay_rows": len(replay),
-                      "identity_frac": round(len(identity) / len(rows), 4),
+                      "identity_frac": round(1.0 / args.batch, 4),
                       "total_rows": len(rows)}), flush=True)
 
-    loader = DataLoader(rows, batch_size=args.batch, shuffle=True,
-                        collate_fn=lambda b: collate(b, tokenizer.pad_token_id or 0),
-                        generator=torch.Generator().manual_seed(1701))
+    sampler = StratifiedBatchSampler(id_idx, rp_idx, args.batch)
+    loader = DataLoader(rows, batch_sampler=sampler,
+                        collate_fn=lambda b: collate(b, tokenizer.pad_token_id or 0))
     optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad],
                                   lr=args.lr, betas=(0.9, 0.95), weight_decay=0.0)
     steps_per_epoch = len(loader)
@@ -243,7 +282,7 @@ def main():
             (out_dir / name).write_bytes(src.read_bytes())
     report = {"stage": "identity_replay_kl", "model": args.model, "out": str(out_dir),
               "identity_rows": len(identity), "replay_rows": len(replay),
-              "identity_frac": round(len(identity) / len(rows), 4),
+              "identity_frac": round(1.0 / args.batch, 4),
               "rank": args.rank, "alpha": args.alpha, "lr": args.lr,
               "kl_lambda": args.kl_lambda, "steps": step, "epochs": args.epochs,
               "warmup": warmup, "target_modules": args.target_modules,
