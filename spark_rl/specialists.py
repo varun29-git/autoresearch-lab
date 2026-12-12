@@ -27,7 +27,7 @@ SPECIALISTS: dict[str, SpecialistSpec] = {
     "math": SpecialistSpec(
         name="math",
         hours=16.0,
-        prompt_budget=6000,
+        prompt_budget=12000,
         group_size=8,
         lr=1e-6,
         algorithm="gspo",
@@ -44,7 +44,7 @@ SPECIALISTS: dict[str, SpecialistSpec] = {
     "science": SpecialistSpec(
         name="science",
         hours=10.0,
-        prompt_budget=2500,
+        prompt_budget=7000,
         group_size=8,
         lr=1e-6,
         algorithm="gspo",
@@ -61,7 +61,7 @@ SPECIALISTS: dict[str, SpecialistSpec] = {
     "code": SpecialistSpec(
         name="code",
         hours=16.0,
-        prompt_budget=4000,
+        prompt_budget=10000,
         group_size=8,
         lr=1e-6,
         algorithm="gspo",
@@ -78,7 +78,7 @@ SPECIALISTS: dict[str, SpecialistSpec] = {
     "tool_calling": SpecialistSpec(
         name="tool_calling",
         hours=12.0,
-        prompt_budget=3500,
+        prompt_budget=10000,
         group_size=8,
         lr=1e-6,
         algorithm="gspo",
@@ -95,7 +95,7 @@ SPECIALISTS: dict[str, SpecialistSpec] = {
     "agentic_harness": SpecialistSpec(
         name="agentic_harness",
         hours=22.0,
-        prompt_budget=1800,
+        prompt_budget=3000,
         group_size=6,
         lr=8e-7,
         algorithm="gspo",
@@ -112,7 +112,7 @@ SPECIALISTS: dict[str, SpecialistSpec] = {
     "long_context": SpecialistSpec(
         name="long_context",
         hours=12.0,
-        prompt_budget=1500,
+        prompt_budget=2500,
         group_size=4,
         lr=7e-7,
         algorithm="gspo",
@@ -129,7 +129,7 @@ SPECIALISTS: dict[str, SpecialistSpec] = {
     "indic_if": SpecialistSpec(
         name="indic_if",
         hours=12.0,
-        prompt_budget=4000,
+        prompt_budget=6000,
         group_size=8,
         lr=1e-6,
         algorithm="gspo",
@@ -170,6 +170,10 @@ def total_planned_hours() -> float:
 
 def mopd_sampling_weights(domains=None) -> dict[str, float]:
     keys = list(domains or SPECIALIST_ORDER)
-    raw = {k: specialist_spec(k).mopd_weight for k in keys}
+    # Preserve the approved 20/20/20/20/20 bucket allocation. Tool calling,
+    # multi-turn agents and long-context agent tasks share the agentic fifth.
+    buckets={k:('agentic' if k in ('tool_calling','agentic_harness','long_context') else k) for k in keys}
+    totals={b:sum(specialist_spec(k).mopd_weight for k in keys if buckets[k]==b) for b in set(buckets.values())}
+    raw = {k: specialist_spec(k).mopd_weight/totals[buckets[k]] for k in keys}
     total = sum(raw.values()) or 1.0
     return {k: v / total for k, v in raw.items()}

@@ -28,7 +28,7 @@ def _cmd_prepare_data(args) -> int:
         bucket=args.bucket,
     )
     print(json.dumps(manifest, indent=2), flush=True)
-    return 0
+    return 0 if manifest.get('admitted') else 2
 
 
 def _cmd_train_specialist(args) -> int:
@@ -88,6 +88,7 @@ def _cmd_consolidate_mopd(args) -> int:
         kl_cap=args.kl_cap,
         top_k=args.top_k,
         resident_teachers=not args.offload_teachers,
+        resume=args.resume,
         eval_every=args.eval_every,
         precision=args.precision,
         portable=args.portable,
@@ -153,7 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
     s2.add_argument("--resume", action="store_true")
     s2.set_defaults(func=_cmd_train_specialist)
 
-    s3 = sub.add_parser("consolidate-mopd", help="Distill all specialists into one model via MOPD+TrOPD.")
+    s3 = sub.add_parser("consolidate-mopd", help="Distill qualified specialists with chunked vocabulary KL.")
     s3.add_argument("--init", required=True)
     s3.add_argument("--weights")
     s3.add_argument("--teachers", nargs="+", required=True, help="DOMAIN=CKPT_PATH pairs.")
@@ -168,12 +169,13 @@ def build_parser() -> argparse.ArgumentParser:
     s3.add_argument("--pack-length", type=int, default=16384)
     s3.add_argument("--microbatch", type=int, default=2)
     s3.add_argument("--oprd-weight", type=float, default=0.0, help="Disabled by default per diverged-teacher caution.")
-    s3.add_argument("--kl-cap", type=float, default=6.0)
-    s3.add_argument("--top-k", type=int, default=128)
+    s3.add_argument("--kl-cap", type=float, default=6.0,help="Diagnostic KL threshold; never clips corrective gradients")
+    s3.add_argument("--top-k", type=int, default=0, help="0: exact full-vocabulary distillation; positive: explicit conditional top-K approximation")
     s3.add_argument("--offload-teachers", action="store_true")
     s3.add_argument("--eval-every", type=int, default=25)
     s3.add_argument("--precision", choices=("fp8", "bf16"), default="fp8")
     s3.add_argument("--portable", action="store_true")
+    s3.add_argument("--resume", action="store_true",help="Exact v2 recovery with identical model/data/teacher/recipe contracts")
     s3.set_defaults(func=_cmd_consolidate_mopd)
 
     s4 = sub.add_parser("eval-gate", help="Evaluate held-out suites across all domains and gate release.")

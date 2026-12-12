@@ -1,4 +1,4 @@
-"""Multi-Domain On-Policy Distillation (MOPD) with TrOPD trust-region KL.
+"""Multi-domain on-policy distillation using the upstream TRL vocabulary loss.
 
 By default, all specialist BF16 teachers (~3.1 GiB each) stay resident directly
 in GPU VRAM simultaneously (~22 GiB total even for all 7 specialists on 192 GiB
@@ -30,8 +30,12 @@ def load_teacher_models(
     build_teacher_fn,
     device: torch.device,
     resident_on_device: bool = True,
+    require_admission: bool = True,
 ) -> tuple[dict[str, torch.nn.Module] | None, dict[str, dict] | None, torch.nn.Module | None]:
     """Load specialist teachers either resident on GPU (default) or in CPU host RAM."""
+    if require_admission:
+        from spark_rl.teacher_admission import require_teacher_admission
+        for domain,path in teacher_ckpts.items():require_teacher_admission(path,domain)
     if resident_on_device:
         models: dict[str, torch.nn.Module] = {}
         for domain, path in sorted(teacher_ckpts.items()):
@@ -111,7 +115,7 @@ def pack_distill_sequences(sequences: list[dict], pack_length: int, *, pad_id: i
 
 
 class MopdConsolidator:
-    """Distills all specialist RL models back into one Spark student using TrOPD logit-space KL."""
+    """Distill independently qualified specialist models into a shared Spark student."""
 
     def __init__(
         self,
@@ -129,9 +133,9 @@ class MopdConsolidator:
         microbatch: int = 2,
         logits_kl_weight: float = 1.0,
         oprd_weight: float = 0.0,
-        top_k: int = 128,
+        top_k: int = 0,
         kl_cap: float = 6.0,
-        divergence: str = "trust_reverse_kl",
+        divergence: str = "reverse_kl",
         grad_clip: float = 1.0,
         forward_hidden_fn=None,
         render_prompt_fn=None,
@@ -160,6 +164,9 @@ class MopdConsolidator:
         self.render_prompt = render_prompt_fn
         self.seed = seed
         self._active_shell_domain: str | None = None
+        self.domain_cursors: dict[str,int] = {}
+        self.domain_tokens: dict[str,int] = {}
+        self._epoch_orders: dict[tuple[str,int],list[dict]] = {}
         self.trained_params = [p for g in optimizer.param_groups for p in g["params"]]
         domains = list(self.teacher_models.keys()) if self.teacher_models else list(self.teacher_bank.keys())
         self.weights = mopd_sampling_weights(domains)
@@ -178,12 +185,24 @@ class MopdConsolidator:
         domains = sorted(d for d in known if pools.get(d))
         if not domains:
             raise ValueError("No domains have matching non-empty prompt pools and teacher checkpoints.")
-        rng = random.Random(f"{self.seed}/dom/{step}")
-        w = [self.weights[d] for d in domains]
-        domain = domains[step % len(domains)] if step < len(domains) else rng.choices(domains, weights=w, k=1)[0]
+        # Balance actual trained response tokens, rather than step counts: code
+        # and long agent turns would otherwise overwhelm short-answer buckets.
+        domain=min(domains,key=lambda d:self.domain_tokens.get(d,0)/self.weights[d])
         items = pools[domain]
-        offset = (step * prompts_per_rank) % len(items)
-        chosen = [items[(offset + i * self.dist.world + self.dist.rank) % len(items)] for i in range(prompts_per_rank)]
+        cursor=self.domain_cursors.get(domain,0)
+        chosen=[]
+        for i in range(prompts_per_rank):
+            position=cursor+i*self.dist.world+self.dist.rank
+            epoch,offset=divmod(position,len(items))
+            key=(domain,epoch)
+            if key not in self._epoch_orders:
+                order=sorted(items,key=lambda r:r['id'])
+                random.Random(f'{self.seed}/pool/{domain}/{epoch}').shuffle(order)
+                self._epoch_orders[key]=order
+            chosen.append(self._epoch_orders[key][offset])
+        self.domain_cursors[domain]=cursor+prompts_per_rank*self.dist.world
+        self._epoch_orders={k:v for k,v in self._epoch_orders.items()
+                            if k[0]!=domain or k[1]>=cursor//len(items)}
         return domain, chosen
 
     def _rollout_agentic_turns(self, items: list[dict], *, group: int, temperature: float, step: int) -> tuple[list[dict], float]:
@@ -278,7 +297,7 @@ class MopdConsolidator:
         packed = pack_distill_sequences(seqs, self.pack_length)
         total_tok = float(self.dist.sum([float(sum(r["mask"].sum() for r in packed))], self.device)[0])
         if total_tok == 0:
-            return {"step": step, "domain": domain, "skipped": True}
+            raise RuntimeError('consolidation produced no trained response tokens')
 
         teacher = self._teacher_for(domain)
         for pg in self.opt.param_groups:
@@ -334,6 +353,7 @@ class MopdConsolidator:
             self.student.clear_fp8_weight_cache()
 
         agg = self.dist.sum([stats["tokens"], stats["kl"], stats["oprd"]], self.device)
+        self.domain_tokens[domain]=self.domain_tokens.get(domain,0)+int(agg[0])
         toks = max(agg[0], 1.0)
         return {
             "step": step,

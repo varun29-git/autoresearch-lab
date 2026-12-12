@@ -5,6 +5,7 @@ from collections import defaultdict
 import contextlib
 import copy
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -25,10 +26,8 @@ from spark_rl.agent_env import (
 )
 from spark_rl.checkpoint import (
     atomic_save,
-    compact_optimizer_state,
     export_hf_safetensors,
     prune_checkpoints,
-    restore_optimizer_state,
 )
 from spark_rl.data import SparkPromptRenderer
 from spark_rl.eval_gate import compare_against_baseline, evaluate_heldout_pools
@@ -44,6 +43,8 @@ from spark_rl.losses import (
 from spark_rl.mopd import MopdConsolidator, load_teacher_models, pack_distill_sequences
 from spark_rl.sampler import build_spark_sampler, rollout_attention
 from spark_rl.specialists import specialist_spec
+from spark_cpt.model_contract import assert_independent_models
+from spark_rl.state_contract import training_contract, bind_recipe, file_sha256, assert_resume_contract, capture_rng, restore_training_state
 
 PAD_ID = 2
 EOS_ID = 1
@@ -53,6 +54,11 @@ _STOP_REQUESTED = False
 def _handle_signal(*_):
     global _STOP_REQUESTED
     _STOP_REQUESTED = True
+
+
+def _should_stop(dist, deadline, output):
+    # All ranks leave at the same update boundary, including SIGTERM and STOP.
+    return any(dist.gather_objects(_STOP_REQUESTED or time.time()>=deadline or (Path(output)/'STOP').exists()))
 
 
 def load_jsonl(path: str | Path) -> list[dict]:
@@ -167,6 +173,7 @@ class SpecialistTrainer:
         kl_coef: float = 0.0,
         resume: bool = False,
         seed: str = "spark-rl-2026",
+        contract: dict | None = None,
     ):
         self.spec = specialist_spec(domain)
         self.domain = domain
@@ -187,6 +194,9 @@ class SpecialistTrainer:
         self.cispo = cispo
         self.kl_coef = kl_coef
         self.seed = f"{seed}/{domain}"
+        self.contract = contract
+        if resume and contract is None:
+            raise ValueError('resume requires a pinned training contract')
 
         self.dist = Dist()
         cuda = torch.cuda.is_available()
@@ -211,20 +221,28 @@ class SpecialistTrainer:
         self.ref_model, self.ref_box, _ = build_spark_model(
             self.init_dir, length=self.pack_length + 8, precision="bf16", portable=portable, frozen_copy=True
         )
-        ckpts = sorted(self.output.glob("ckpt-step-*.pt"))
+        self.rollout_model, self.feedback_box, _ = build_spark_model(
+            self.init_dir, length=self.pack_length + 8, precision="bf16", portable=portable, frozen_copy=True
+        )
+        assert_independent_models(student=self.model, reference=self.ref_model, rollout=self.rollout_model)
+        ckpts = sorted(self.output.glob("ckpt-*.pt"),key=lambda p:p.stat().st_mtime_ns)
+        if resume and not ckpts:
+            raise ValueError('resume requested but no checkpoint exists')
+        if weights_path and not Path(weights_path).is_file():
+            raise FileNotFoundError(weights_path)
         load_src = ckpts[-1] if (resume and ckpts) else (Path(weights_path) if weights_path else None)
         if load_src is not None and load_src.is_file():
             payload = torch.load(load_src, map_location="cpu", mmap=True, weights_only=False)
             state_dict = payload["model"] if isinstance(payload, dict) and "model" in payload else payload
             self.model.load_state_dict(state_dict, strict=True)
-            self.ref_model.load_state_dict(state_dict, strict=True)
 
         from spark_cpt.train import build_optimizer
         self.opt = build_optimizer(
             self.model, SimpleNamespace(train_rows_from=0, peak_lr=self.lr_peak, weight_decay=0.0)
         )
         self.trained_params = [p for g in self.opt.param_groups for p in g["params"]]
-        self.sampler = build_spark_sampler(self.ref_model, eos_ids=(EOS_ID,), pad_id=PAD_ID)
+        self.sampler = build_spark_sampler(self.rollout_model, eos_ids=(EOS_ID,), pad_id=PAD_ID)
+        self._reference_versions = tuple(p._version for p in self.ref_model.parameters())
 
         self.state = {
             "step": 0,
@@ -237,11 +255,11 @@ class SpecialistTrainer:
             "restores": 0,
             "seconds": 0.0,
         }
-        state_file = self.output / "state.json"
-        if resume and load_src is not None and state_file.is_file():
-            self.state = json.loads(state_file.read_text(encoding="utf-8"))
-            if "optimizer" in payload:
-                restore_optimizer_state(self.opt, payload["optimizer"])
+        if resume and load_src is not None:
+            assert_resume_contract(payload, self.contract)
+            self.state = copy.deepcopy(payload['state'])
+            restore_training_state(self.model, self.opt, payload, rank=self.dist.rank,
+                                   world=self.dist.world, contract=self.contract)
 
         self.train_items = sorted(
             train_items,
@@ -515,20 +533,20 @@ class SpecialistTrainer:
             return 0.0, 0
 
         # Refresh self-teacher once from current student for on-policy self-distillation.
-        self.ref_model.load_state_dict(self.model.state_dict(), strict=True)
+        self.sampler.load_from(self.model)
         total_tok = float(self.dist.sum([float(total_tok_local)], self.device)[0])
         if total_tok == 0:
             return 0.0, 0
 
         s_out_w = output_weight_of(self.model)
-        t_out_w = output_weight_of(self.ref_model)
+        t_out_w = output_weight_of(self.rollout_model)
         kl_sum, tok_sum = 0.0, 0
         for s_row, t_row in paired_packs:
             s_mask = torch.from_numpy(s_row["mask"])[None].to(self.device)
             t_mask = torch.from_numpy(t_row["mask"])[None].to(self.device)
             targets = torch.from_numpy(s_row["targets"])[None].to(self.device).clamp_min(0)
             with torch.no_grad():
-                t_hidden = self._forward_hidden([t_row], model=self.ref_model, box=self.ref_box)
+                t_hidden = self._forward_hidden([t_row], model=self.rollout_model, box=self.feedback_box)
             s_hidden = self._forward_hidden([s_row])
             loss, stats = sdpo_self_distill_loss(
                 s_hidden,
@@ -538,7 +556,7 @@ class SpecialistTrainer:
                 s_mask,
                 t_mask,
                 targets=targets,
-                divergence="trust_reverse_kl",
+                divergence="reverse_kl",
                 normalizer=max(total_tok, 1.0),
             )
             (self.sdpo_coef * loss).backward()
@@ -556,6 +574,9 @@ class SpecialistTrainer:
             sequences, sdpo_pairs, metrics = self._collect_agentic(items, step_idx)
         else:
             sequences, sdpo_pairs, metrics = self._collect_single_turn(items, step_idx)
+
+        if tuple(p._version for p in self.ref_model.parameters()) != self._reference_versions:
+            raise RuntimeError('immutable reference model was modified')
 
         rows = pack(sequences, self.pack_length) if sequences else []
         total_tok = float(self.dist.sum([float(sum(r["mask"].sum() for r in rows))], self.device)[0])
@@ -647,13 +668,18 @@ class SpecialistTrainer:
 
     def save_step(self, name: str) -> Path:
         path = self.output / name
+        rng_by_rank = self.dist.gather_objects(capture_rng())
         if self.dist.rank == 0:
             atomic_save(
                 path,
                 {
-                    "model": {k: v.detach().cpu().to(torch.bfloat16) for k, v in self.model.state_dict().items()},
-                    "optimizer": compact_optimizer_state(self.opt.state_dict()),
+                    "model": {k: v.detach().cpu() for k, v in self.model.state_dict().items()},
+                    "optimizer": self.opt.state_dict(),
                     "state": self.state,
+                    "contract": self.contract,
+                    "checkpoint_format": "spark_rl_exact_v2",
+                    "rng_by_rank": rng_by_rank,
+                    "world_size": self.dist.world,
                 },
             )
             (self.output / "state.json").write_text(json.dumps(self.state, indent=2) + "\n", encoding="utf-8")
@@ -673,23 +699,28 @@ class SpecialistTrainer:
         deadline = t_start + self.hours * 3600.0
         history = []
 
-        # Baseline evaluation on heldout set before updates
-        self.sampler.load_from(self.model)
-        with rollout_attention():
-            base_rep = evaluate_heldout_pools(
-                {self.domain: self.heldout_items},
-                render_prompt_fn=self.renderer.render_ids,
-                sampler=self.sampler,
-                tokenizer=self.tok,
-                dist=self.dist,
-            )
         if self.state["baseline"] is None:
+            # Always compare against the pinned released parent, including warm starts.
+            self.sampler.load_from(self.ref_model)
+            with rollout_attention():
+                base_rep = evaluate_heldout_pools(
+                    {self.domain: self.heldout_items}, render_prompt_fn=self.renderer.render_ids,
+                    sampler=self.sampler, tokenizer=self.tok, dist=self.dist,
+                    records_path=self.output/'evaluations'/'parent',checkpoint=self.contract)
             self.state["baseline"] = base_rep
-            self.state["best"] = {"step": self.state["step"], "composite": base_rep["_composite"]}
+            self.sampler.load_from(self.model)
+            with rollout_attention():
+                initial = evaluate_heldout_pools(
+                    {self.domain: self.heldout_items}, render_prompt_fn=self.renderer.render_ids,
+                    sampler=self.sampler, tokenizer=self.tok, dist=self.dist,
+                    records_path=self.output/'evaluations'/'initial',checkpoint=self.contract)
+            self.state["best"] = {"step": self.state["step"], "composite": initial["_composite"]}
+            self.state['promotion'] = compare_against_baseline(base_rep,initial)
             self.save_step("ckpt-best.pt")
+            self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")
 
-        while self.state["step"] < self.max_steps and time.time() < deadline and not _STOP_REQUESTED:
-            if (self.output / "STOP").exists():
+        while self.state["step"] < self.max_steps:
+            if _should_stop(self.dist,deadline,self.output):
                 break
             info = self.step(self.state["step"])
             history.append(info)
@@ -698,7 +729,6 @@ class SpecialistTrainer:
             if info.get("done"):
                 break
             if self.state["step"] % self.eval_every == 0:
-                self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")
                 self.sampler.load_from(self.model)
                 with rollout_attention():
                     rep = evaluate_heldout_pools(
@@ -707,43 +737,76 @@ class SpecialistTrainer:
                         sampler=self.sampler,
                         tokenizer=self.tok,
                         dist=self.dist,
+                        records_path=self.output/'evaluations'/f"step-{self.state['step']}-restore-{self.state['restores']}",
+                        checkpoint={'step':self.state['step'],'contract':self.contract},
                     )
-                gate = compare_against_baseline(self.state["baseline"], rep)
+                gate = compare_against_baseline(self.state["baseline"], rep,purpose='regression')
+                promotion = compare_against_baseline(self.state['baseline'],rep)
                 if self.dist.rank == 0:
-                    print(json.dumps({"eval_step": self.state["step"], "report": rep, "gate": gate}), flush=True)
+                    print(json.dumps({"eval_step": self.state["step"], "report": rep, "gate": gate,'promotion':promotion}), flush=True)
                 if rep["_composite"] >= self.state["best"]["composite"] and gate["passed"]:
                     self.state["best"] = {"step": self.state["step"], "composite": rep["_composite"]}
+                    self.state['promotion'] = promotion
                     self.state["strikes"] = 0
                     self.save_step("ckpt-best.pt")
                 elif not gate["passed"]:
                     self.state["strikes"] += 1
                     if self.state["strikes"] >= 2:
-                        self.state["strikes"] = 0
-                        self.state["restores"] += 1
-                        self.state["lr_scale"] *= 0.5
+                        restores=self.state['restores']+1
+                        lr_scale=self.state['lr_scale']*.5
                         best = torch.load(self.output / "ckpt-best.pt", map_location="cpu", weights_only=False)
-                        self.model.load_state_dict(best["model"], strict=True)
+                        restore_training_state(self.model, self.opt, best, rank=self.dist.rank,
+                                               world=self.dist.world, contract=self.contract)
+                        self.state=copy.deepcopy(best['state'])
+                        self.state.update(strikes=0,restores=restores,lr_scale=lr_scale)
                         if self.state["restores"] > 2:
                             break
+                else:
+                    self.state['strikes']=0
+                self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")
 
+        # Persist the final cursor/optimizer/RNG even on a requested stop between evaluations.
+        self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")
         best_ckpt = self.output / "ckpt-best.pt"
-        if best_ckpt.is_file():
-            best = torch.load(best_ckpt, map_location="cpu", weights_only=False)
-            self.model.load_state_dict(best["model"], strict=True)
+        if not best_ckpt.is_file():
+            raise ValueError('best checkpoint missing; refusing an unqualified export')
+        best = torch.load(best_ckpt, map_location="cpu", weights_only=False)
+        assert_resume_contract(best,self.contract)
+        self.model.load_state_dict(best["model"], strict=True)
         if self.dist.rank == 0:
             export_hf_safetensors(
                 self.model,
                 self.init_dir,
                 self.output / "best_hf_model",
-                metadata={"domain": self.domain, "best": self.state["best"]},
+                metadata={"domain": self.domain, "best": best['state']['best'],
+                          'promotion':best['state'].get('promotion'), 'contract':self.contract,
+                          'independent_final_qualification':'required'},
             )
         self.dist.barrier()
         return {"domain": self.domain, "best": self.state["best"], "best_ckpt": str(best_ckpt)}
 
 
 def train_specialist(**kwargs) -> dict:
-    train_items = load_jsonl(kwargs.pop("train_path"))
-    heldout_items = load_jsonl(kwargs.pop("heldout_path"))
+    train_path, heldout_path = kwargs.pop('train_path'), kwargs.pop('heldout_path')
+    train_items, heldout_items = load_jsonl(train_path), load_jsonl(heldout_path)
+    from spark_rl.data_admission import assert_training_data,assert_dataset_receipt
+    assert_training_data(train_items, heldout_items, kwargs['domain'])
+    receipt_sha=assert_dataset_receipt(train_path,heldout_path,kwargs['domain'])
+    effective=inspect.signature(SpecialistTrainer.__init__).bind(None,train_items=train_items,
+        heldout_items=heldout_items,**kwargs)
+    effective.apply_defaults()
+    recipe={k:v for k,v in effective.arguments.items() if k not in (
+        'self','contract','train_items','heldout_items','init_dir','output_dir','weights_path','resume','hours','max_steps')}
+    kwargs['contract'] = bind_recipe(training_contract(kwargs['init_dir'],train_path,heldout_path),
+        dict(recipe,dataset_receipt_sha256=receipt_sha),kwargs.get('weights_path'))
+    if kwargs.get('resume'):
+        candidates=sorted(Path(kwargs['output_dir']).glob('ckpt-*.pt'),key=lambda p:p.stat().st_mtime_ns)
+        if not candidates:raise ValueError('resume requested but no checkpoint exists')
+        payload=torch.load(candidates[-1],map_location='cpu',weights_only=False,mmap=True)
+        assert_resume_contract(payload,kwargs['contract'])
+        del payload
+    if not kwargs.get('resume') and any(Path(kwargs['output_dir']).glob('ckpt-*.pt')):
+        raise ValueError('new runs require an empty output directory; use resume only with an identical contract')
     trainer = SpecialistTrainer(train_items=train_items, heldout_items=heldout_items, **kwargs)
     return trainer.run()
 
@@ -765,13 +828,62 @@ def run_mopd_consolidation(
     microbatch: int = 2,
     oprd_weight: float = 0.0,
     kl_cap: float = 6.0,
-    top_k: int = 128,
+    top_k: int = 0,
     resident_teachers: bool = True,
     eval_every: int = 25,
     precision: str = "fp8",
     portable: bool = False,
+    resume: bool = False,
 ) -> dict:
     """Consolidate all resident specialist RL teachers into one unified Spark release model."""
+    # CPU-only preflight happens before allocating student/teacher GPU models.
+    init_p,out,root=Path(init_dir),Path(output_dir),Path(data_root)
+    if not teacher_ckpts:raise ValueError('no specialist teachers supplied')
+    buckets={'agentic' if d in ('tool_calling','agentic_harness','long_context') else d for d in teacher_ckpts}
+    if buckets!={'math','code','science','agentic','indic_if'}:
+        raise ValueError('the approved five-way allocation requires qualified teachers for all five buckets')
+    if not resume and out.exists() and any(out.iterdir()):
+        raise ValueError('consolidation requires a new output directory or explicit exact resume')
+    if student_weights and not Path(student_weights).is_file():raise FileNotFoundError(student_weights)
+    from spark_rl.teacher_admission import require_teacher_admission
+    from spark_rl.data_admission import assert_training_data,assert_dataset_receipt
+    parent_sha=file_sha256(init_p/'model.safetensors')
+    teacher_admissions={d:require_teacher_admission(p,d) for d,p in teacher_ckpts.items()}
+    if any(r.get('parent_model_sha256')!=parent_sha for r in teacher_admissions.values()):
+        raise ValueError('specialist qualification is not against the selected released parent')
+    pools,heldout={},{}
+    for domain in teacher_ckpts:
+        assert_dataset_receipt(root/domain/'train.jsonl',root/domain/'heldout.jsonl',domain)
+        pools[domain]=load_jsonl(root/domain/'train.jsonl')
+        heldout[domain]=load_jsonl(root/domain/'heldout.jsonl')
+        receipt=teacher_admissions[domain]
+        if receipt.get('train_sha256')!=file_sha256(root/domain/'train.jsonl') or receipt.get('development_sha256')!=file_sha256(root/domain/'heldout.jsonl'):
+            raise ValueError('specialist qualification dataset lineage mismatch')
+    mopd_pool_path=root/'mopd_pool.jsonl'
+    if mopd_pool_path.is_file():
+        for row in load_jsonl(mopd_pool_path):
+            if row.get('domain') in pools:pools[row['domain']].append(row)
+    for domain in pools:
+        unique={}
+        for row in pools[domain]:
+            if row['id'] in unique and unique[row['id']]!=row:
+                raise ValueError('conflicting consolidation records with the same ID')
+            unique[row['id']]=row
+        pools[domain]=list(unique.values())
+        assert_training_data(pools[domain],heldout[domain],domain)
+    first=sorted(pools)[0]
+    contract=training_contract(init_p,root/first/'train.jsonl',root/first/'heldout.jsonl')
+    contract['datasets']={d:{s:file_sha256(root/d/(s+'.jsonl')) for s in ('train','heldout')} for d in pools}
+    contract['teachers']={d:file_sha256(p) for d,p in teacher_ckpts.items()}
+    contract['admissions']=teacher_admissions
+    contract['mopd_pool']=file_sha256(mopd_pool_path) if mopd_pool_path.is_file() else None
+    contract=bind_recipe(contract,dict(prompts_per_rank=prompts_per_rank,group_size=group_size,lr=lr,
+        pack_length=pack_length,microbatch=microbatch,oprd_weight=oprd_weight,top_k=top_k,kl_cap=kl_cap,
+        resident_teachers=resident_teachers,eval_every=eval_every,precision=precision,portable=portable),student_weights)
+    if resume:
+        payload=torch.load(out/'ckpt-latest.pt',map_location='cpu',weights_only=False,mmap=True)
+        assert_resume_contract(payload,contract)
+        del payload
     dist = Dist()
     cuda = torch.cuda.is_available()
     if cuda:
@@ -804,16 +916,6 @@ def run_mopd_consolidation(
     from spark_cpt.train import build_optimizer
     opt = build_optimizer(student, SimpleNamespace(train_rows_from=0, peak_lr=lr, weight_decay=0.0))
 
-    pools, heldout = {}, {}
-    root = Path(data_root)
-    for dom in teacher_ckpts:
-        tp = root / dom / "train.jsonl"
-        hp = root / dom / "heldout.jsonl"
-        if tp.is_file():
-            pools[dom] = load_jsonl(tp)
-        if hp.is_file():
-            heldout[dom] = load_jsonl(hp)
-
     def _fwd(batch, *, model):
         box = s_box if model is student else teacher_boxes[id(model)]
         return forward_hidden(batch, model=model, box=box, device=device, autocast_ctx=autocast)
@@ -837,42 +939,75 @@ def run_mopd_consolidation(
         render_prompt_fn=renderer.render_ids,
     )
 
-    sampler.load_from(student)
-    with rollout_attention():
-        base_rep = evaluate_heldout_pools(
-            heldout, render_prompt_fn=renderer.render_ids, sampler=sampler, tokenizer=renderer.tokenizer, dist=dist
-        )
-    best_comp = base_rep["_composite"]
     best_path = out / "ckpt-best.pt"
-    if dist.rank == 0:
-        atomic_save(best_path, {"model": {k: v.detach().cpu().to(torch.bfloat16) for k, v in student.state_dict().items()}})
+    latest_path=out/'ckpt-latest.pt'
+    def save_latest(state):
+        state['domain_cursors']=dict(consolidator.domain_cursors)
+        state['domain_tokens']=dict(consolidator.domain_tokens)
+        rng=dist.gather_objects(capture_rng())
+        if dist.rank==0:
+            atomic_save(latest_path,dict(model={k:v.detach().cpu() for k,v in student.state_dict().items()},
+                optimizer=opt.state_dict(),state=state,contract=contract,world_size=dist.world,rng_by_rank=rng,
+                checkpoint_format='spark_rl_exact_v2'))
+        dist.barrier()
+    if resume:
+        if not latest_path.is_file() or not best_path.is_file():raise ValueError('consolidation recovery checkpoints missing')
+        payload=torch.load(latest_path,map_location='cpu',weights_only=False,mmap=True)
+        restore_training_state(student,opt,payload,rank=dist.rank,world=dist.world,contract=contract)
+        state=copy.deepcopy(payload['state'])
+        consolidator.domain_cursors=dict(state['domain_cursors'])
+        consolidator.domain_tokens=dict(state['domain_tokens'])
+        base_rep,best_comp=state['baseline'],state['best_composite']
+    else:
+        # sampler_shell still contains the immutable released parent.
+        with rollout_attention():
+            base_rep = evaluate_heldout_pools(
+                heldout,render_prompt_fn=renderer.render_ids,sampler=sampler,tokenizer=renderer.tokenizer,dist=dist,
+                records_path=out/'evaluations'/'parent',checkpoint={'sha256':parent_sha})
+        best_comp=base_rep['_composite']
+        state=dict(step=0,baseline=base_rep,best_composite=best_comp,promotion=None)
+        if dist.rank==0:
+            atomic_save(best_path,dict(model={k:v.detach().cpu() for k,v in sampler_shell.state_dict().items()},
+                contract=contract,kind='released_parent_fallback'))
+        save_latest(state)
 
+    signal.signal(signal.SIGTERM,_handle_signal)
+    signal.signal(signal.SIGINT,_handle_signal)
     deadline = time.time() + hours * 3600.0
-    for step in range(max_steps):
-        if time.time() >= deadline or (out / "STOP").exists():
+    for step in range(state['step'],max_steps):
+        if _should_stop(dist,deadline,out):
             break
         metrics = consolidator.step(pools, step=step, prompts_per_rank=prompts_per_rank, group=group_size, lr=1.0)
+        state['step']=step+1
         if dist.rank == 0:
             print(json.dumps(metrics), flush=True)
         if (step + 1) % eval_every == 0:
             sampler.load_from(student)
             with rollout_attention():
                 rep = evaluate_heldout_pools(
-                    heldout, render_prompt_fn=renderer.render_ids, sampler=sampler, tokenizer=renderer.tokenizer, dist=dist
+                    heldout, render_prompt_fn=renderer.render_ids, sampler=sampler, tokenizer=renderer.tokenizer, dist=dist,
+                    records_path=out/'evaluations'/f'step-{step+1}',checkpoint={'step':step+1}
                 )
             gate = compare_against_baseline(base_rep, rep)
             if dist.rank == 0:
                 print(json.dumps({"mopd_eval": step + 1, "report": rep, "gate": gate}), flush=True)
-            if rep["_composite"] >= best_comp and dist.rank == 0:
+            if rep["_composite"] > best_comp and gate['passed']:
                 best_comp = rep["_composite"]
-                atomic_save(best_path, {"model": {k: v.detach().cpu().to(torch.bfloat16) for k, v in student.state_dict().items()}})
+                state.update(best_composite=best_comp,promotion=gate)
+                if dist.rank==0:
+                    atomic_save(best_path,dict(model={k:v.detach().cpu() for k,v in student.state_dict().items()},
+                        contract=contract,promotion=gate,step=step+1))
             dist.barrier()
+            save_latest(state)
 
+    save_latest(state)
     if best_path.is_file():
         best = torch.load(best_path, map_location="cpu", weights_only=False)
         student.load_state_dict(best["model"], strict=True)
     if dist.rank == 0:
-        export_hf_safetensors(student, init_p, export_dir, metadata={"teachers": sorted(teacher_ckpts), "oprd_weight": oprd_weight, "best_composite": best_comp})
+        export_hf_safetensors(student, init_p, export_dir, metadata={"teachers": sorted(teacher_ckpts), "oprd_weight": oprd_weight, "best_composite": best_comp,
+            'contract':contract,'promotion':state['promotion'],'domain_tokens':state['domain_tokens'],
+            'independent_final_qualification':'required'})
     dist.barrier()
     return {"export_dir": str(export_dir), "best_composite": best_comp, "resident_teachers": resident_teachers, "oprd_weight": oprd_weight}
 
@@ -887,29 +1022,43 @@ def run_eval_gate(
     portable: bool = False,
     precision: str = "bf16",
 ) -> dict:
+    for path in (weights_path,baseline_report_path):
+        if path and not Path(path).is_file():raise FileNotFoundError(path)
+    if Path(output_path).exists():raise ValueError('evaluation report output must be new')
     dist = Dist()
     cuda = torch.cuda.is_available()
     if cuda:
         torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", 0)))
     init_p = Path(init_dir)
     renderer = SparkPromptRenderer(init_p / "chat_template.jinja", init_p / "tokenizer.json")
-    model, _, _ = build_spark_model(init_p, length=16384, precision=precision, portable=portable, frozen_copy=True)
-    if weights_path and Path(weights_path).is_file():
-        pl = torch.load(weights_path, map_location="cpu", weights_only=False)
-        model.load_state_dict(pl["model"] if "model" in pl else pl, strict=True)
-    sampler = build_spark_sampler(model, eos_ids=(EOS_ID,), pad_id=PAD_ID)
     heldout = {}
     for d in sorted(Path(data_root).iterdir()):
         hp = d / "heldout.jsonl"
         if d.is_dir() and hp.is_file():
             heldout[d.name] = load_jsonl(hp)
+    if not heldout or any(not rows for rows in heldout.values()):raise ValueError('nonempty evaluation domains required')
+    length=16384
+    for domain,rows in heldout.items():
+        for row in rows:
+            if row['cap']<=0:raise ValueError('evaluation response cap must be positive')
+            if domain!='agentic_harness':
+                row['prompt_ids']=row.get('prompt_ids') or renderer.render_ids(row['messages'],tools=row.get('tools'),mode=row.get('mode','low'))
+                length=max(length,len(row['prompt_ids'])+int(row['cap'])+8)
+    model, _, _ = build_spark_model(init_p, length=length, precision=precision, portable=portable, frozen_copy=True)
+    if weights_path:
+        pl = torch.load(weights_path, map_location="cpu", weights_only=False)
+        model.load_state_dict(pl["model"] if "model" in pl else pl, strict=True)
+    sampler = build_spark_sampler(model, eos_ids=(EOS_ID,), pad_id=PAD_ID)
     with rollout_attention():
         report = evaluate_heldout_pools(
-            heldout, render_prompt_fn=renderer.render_ids, sampler=sampler, tokenizer=renderer.tokenizer, dist=dist
+            heldout, render_prompt_fn=renderer.render_ids, sampler=sampler, tokenizer=renderer.tokenizer, dist=dist,
+            records_path=Path(output_path).with_suffix('.records'),
+            checkpoint={'sha256':file_sha256(weights_path or init_p/'model.safetensors')}
         )
     out = {"report": report}
     if baseline_report_path and Path(baseline_report_path).is_file():
-        out["gate"] = compare_against_baseline(json.loads(Path(baseline_report_path).read_text(encoding="utf-8")), report)
+        baseline=json.loads(Path(baseline_report_path).read_text(encoding='utf-8'))
+        out["gate"] = compare_against_baseline(baseline.get('report',baseline),report)
     if dist.rank == 0:
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
         Path(output_path).write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")

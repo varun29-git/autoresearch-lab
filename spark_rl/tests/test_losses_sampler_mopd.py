@@ -133,6 +133,7 @@ class LossesSamplerMopdTests(unittest.TestCase):
                 build_teacher_fn=lambda _p: _tiny_untied_model(cfg, seed=0),
                 device=torch.device("cpu"),
                 resident_on_device=True,
+                require_admission=False,  # Synthetic CPU fixture; production defaults to certified teachers.
             )
             self.assertIsNone(bank)
             self.assertIsNone(shell)
