@@ -362,11 +362,12 @@ def verify_many(items: list[dict], texts: list[str], finished_flags: list[bool],
     out: list[VerifyResult | None] = [None] * len(items)
     code_indices = [i for i, it in enumerate(items) if it["check"] == "code"]
     if code_indices:
-        # Deduplicate identical `(item_id, extracted_code)` within a batch so workers aren't wasted.
-        unique_jobs: dict[tuple[str, str], list[int]] = {}
+        # The same code/ID can have different tests, language or thought closure.
+        # Cache only identical verification contracts and complete responses.
+        unique_jobs: dict[tuple[str, str, bool], list[int]] = {}
         for i in code_indices:
-            src = extract_code(texts[i]) or ""
-            unique_jobs.setdefault((str(items[i].get("id", "")), src.strip()), []).append(i)
+            contract=json.dumps(items[i],sort_keys=True,ensure_ascii=False,separators=(',',':'))
+            unique_jobs.setdefault((contract,texts[i],bool(finished_flags[i])), []).append(i)
         with ThreadPoolExecutor(max_workers=min(workers, len(unique_jobs))) as pool:
             futures = {
                 pool.submit(verify_completion, items[idxs[0]], texts[idxs[0]], finished=finished_flags[idxs[0]]): idxs

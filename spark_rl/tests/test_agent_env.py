@@ -96,7 +96,7 @@ class AgentEnvTests(unittest.TestCase):
                 return {"ids": [tok, 1], "logp": [-0.1, -0.1], "finished": True}
 
             def _dec(ids):
-                return store[ids[0]]
+                return '</think>\n'+store[ids[0]]
 
             return _gen, _dec
 

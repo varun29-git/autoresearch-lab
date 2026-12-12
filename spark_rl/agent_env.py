@@ -473,6 +473,7 @@ class AgentTurnRecord:
     invalid_action: bool
     train_mask: bool
     pre_turn_snapshot: dict
+    finished: bool = False
 
 
 @dataclass
@@ -492,6 +493,10 @@ def make_env(task: dict):
     if kind == "workspace_repo":
         return WorkspaceRepoEnv(task)
     raise ValueError(f"Unknown env_kind {kind!r}")
+
+
+def turn_is_closed(task,text,finished):
+    return bool(finished and (task.get('mode','low')=='off' or '</think>' in text))
 
 
 def apply_swe_lego_masking(turns: list[AgentTurnRecord], *, episode_success: bool) -> None:
@@ -568,6 +573,10 @@ def run_agent_episode(
             total_tokens += len(r_ids)
             text = decode_fn(r_ids[:-1] if gen.get("finished") else r_ids)
             calls, parse_err = parse_tool_actions(text, schemas=env.schemas, allow_commentary=allow_commentary)
+            closed=turn_is_closed(task,text,gen.get('finished'))
+            if not closed:
+                calls=[]
+                parse_err='Invalid unfinished assistant turn: emit </think> when thinking, then a complete action and end the response.'
 
             if not gen.get("finished"):
                 truncated = True
@@ -617,6 +626,7 @@ def run_agent_episode(
                     invalid_action=invalid,
                     train_mask=True,
                     pre_turn_snapshot=pre_snap,
+                    finished=closed,
                 )
             )
             if isinstance(env, CustomerWorldEnv):
@@ -692,6 +702,10 @@ def fork_failed_episodes(
                 total_tokens += len(r_ids)
                 text = decode_fn(r_ids[:-1] if gen.get("finished") else r_ids)
                 calls, parse_err = parse_tool_actions(text, schemas=env.schemas, allow_commentary=True)
+                closed=turn_is_closed(task,text,gen.get('finished'))
+                if not closed:
+                    calls=[]
+                    parse_err='Invalid unfinished assistant turn: close reasoning and end the response before executing tools.'
                 if not gen.get("finished"):
                     truncated = True
                 tool_results, feedback_parts, invalid = [], [], False
@@ -731,6 +745,7 @@ def fork_failed_episodes(
                         invalid_action=invalid,
                         train_mask=True,
                         pre_turn_snapshot=pre_snap,
+                        finished=closed,
                     )
                 )
                 done = env.world.done if isinstance(env, CustomerWorldEnv) else env.done

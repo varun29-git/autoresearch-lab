@@ -27,6 +27,7 @@ from agent_rl import environment as agent_world
 from spark_rl.agent_env import builtin_workspace_tasks
 from spark_rl.decontam import Decontaminator
 from spark_rl.specialists import SPECIALIST_ORDER, specialist_spec
+from spark_rl.data_admission import family_split, audit_domain
 
 DEFAULT_BUCKET = "nemotron-training-data-us-east-1"
 RLVR_BOOST_KEY = "spark-cpt/rlvr-boost-20261204/train.jsonl.gz"
@@ -414,7 +415,7 @@ def normalize_ultradata_rl_row(row: dict, *, config: str, idx: int) -> dict | No
             return None
         tests = []
         if fn_name:
-            for inp, out in zip(inputs[:12], outputs[:12]):
+            for inp, out in zip(inputs, outputs):
                 try:
                     args = json.loads(inp) if isinstance(inp, str) else list(inp)
                     want = json.loads(out) if isinstance(out, str) else out
@@ -422,7 +423,7 @@ def normalize_ultradata_rl_row(row: dict, *, config: str, idx: int) -> dict | No
                     return None
                 tests.append({"args": args if isinstance(args, list) else [args], "output": want})
         else:
-            tests = [{"input": str(inp), "output": str(out)} for inp, out in zip(inputs[:12], outputs[:12])]
+            tests = [{"input": str(inp), "output": str(out)} for inp, out in zip(inputs, outputs)]
         if not tests:
             return None
         mode = deterministic_mode(item_id, (("off", 0.15), ("low", 0.35), ("high", 0.50)))
@@ -521,7 +522,7 @@ def normalize_dolci_rl_row(row: dict, idx: int) -> dict | None:
 
 def normalize_updesh_row(row: dict, *, lang: str, idx: int) -> dict | None:
     """Extract verifiable Indic math tasks from `microsoft/Updesh_beta` `messages`."""
-    import re
+    from spark_cpt.rl_rewards import last_boxed
     msgs = row.get("messages") or []
     user_txt = ""
     asst_txt = ""
@@ -532,19 +533,16 @@ def normalize_updesh_row(row: dict, *, lang: str, idx: int) -> dict | None:
             asst_txt = str(m.get("content") or "").strip()
     if not user_txt or not asst_txt:
         return None
-    box = re.findall(r"\\boxed\{([^}]+)\}", asst_txt)
-    if box:
-        gold = box[-1].strip()
-    else:
-        nums = re.findall(r"-?\d+(?:\.\d+)?", asst_txt)
-        if not nums:
-            return None
-        gold = nums[-1]
+    # A final incidental number in prose is not a verified mathematical label.
+    gold=last_boxed(asst_txt)
+    if not gold or not gold.strip():
+        return None
+    gold=gold.strip()
     item_id = f"updesh/{lang}/{row.get('id', idx)}"
     mode = deterministic_mode(item_id)
     return {
         "id": item_id,
-        "family": item_id,
+        "family": f"updesh/math/{row.get('id',idx)}",
         "domain": "indic_if",
         "pool": "indic_if",
         "check": "math",
@@ -686,6 +684,8 @@ def build_specialist_datasets(
 ) -> dict:
     """Ingest, decontaminate, split train/heldout per specialist, and write JSONL artifacts."""
     out = Path(output_dir)
+    if out.exists() and any(out.iterdir()):
+        raise ValueError('dataset preparation requires a new empty output directory')
     out.mkdir(parents=True, exist_ok=True)
     decontam = Decontaminator()
     for path in exclude_paths:
@@ -739,26 +739,31 @@ def build_specialist_datasets(
         seen_ids.add(item_id)
         by_domain[domain].append(item)
 
-    mopd_pool = [item for domain in SPECIALIST_ORDER for item in by_domain.get(domain, [])][:50000]
-    with (out / "mopd_pool.jsonl").open("w", encoding="utf-8") as fh:
-        for item in mopd_pool:
-            fh.write(json.dumps(item, ensure_ascii=False) + "\n")
-
-    manifest = {"schema": "spark_rl_dataset_v1", "domains": {}, "dropped": dict(dropped),
-                "mopd_pool": len(mopd_pool)}
+    mopd_pool = []
+    manifest = {"schema": "spark_rl_dataset_v2", "domains": {}, "dropped": dict(dropped)}
+    selected={}
     for domain in SPECIALIST_ORDER:
         rows = sorted(
             by_domain.get(domain, []),
             key=lambda x: hashlib.sha256(str(x.get("family") or x["id"]).encode()).hexdigest(),
         )
         budget = specialist_spec(domain).prompt_budget
-        rows = rows[:budget]
         if not rows:
             manifest["domains"][domain] = {"train": 0, "heldout": 0}
             continue
-        n_hold = min(heldout_cap_per_domain, max(1 if len(rows) > 4 else 0, int(len(rows) * heldout_ratio)))
-        held_rows = rows[:n_hold]
-        train_rows = rows[n_hold:]
+        train_rows, held_rows = family_split(rows, heldout_ratio=heldout_ratio,
+            heldout_cap=heldout_cap_per_domain, family_budget=budget)
+        selected[domain]=(train_rows,held_rows)
+    # One domain's evaluation prompts must not enter another domain's training.
+    from spark_rl.data_admission import prompt_fingerprint
+    protected_prompts={prompt_fingerprint(r) for _,held in selected.values() for r in held}
+    protected_families={r.get('family') or r['id'] for _,held in selected.values() for r in held}
+    for domain,(train_rows,held_rows) in selected.items():
+        original=len(train_rows)
+        train_rows=[r for r in train_rows if prompt_fingerprint(r) not in protected_prompts
+                    and (r.get('family') or r['id']) not in protected_families]
+        dropped['cross_domain_holdout']+=original-len(train_rows)
+        mopd_pool.extend(train_rows)
         d_dir = out / domain
         d_dir.mkdir(parents=True, exist_ok=True)
         with (d_dir / "heldout.jsonl").open("w", encoding="utf-8") as fh:
@@ -767,7 +772,22 @@ def build_specialist_datasets(
         with (d_dir / "train.jsonl").open("w", encoding="utf-8") as ft:
             for r in train_rows:
                 ft.write(json.dumps(r, ensure_ascii=False) + "\n")
-        manifest["domains"][domain] = {"train": len(train_rows), "heldout": len(held_rows)}
+        manifest["domains"][domain] = audit_domain(train_rows, held_rows, domain)
+
+    # Consolidation must never learn from a specialist's heldout prompts.
+    with (out / 'mopd_pool.jsonl').open('w', encoding='utf-8') as fh:
+        for item in mopd_pool:
+            fh.write(json.dumps(item, ensure_ascii=False) + '\n')
+    manifest['mopd_pool'] = len(mopd_pool)
+    manifest['admitted'] = all(s.get('admitted', False) for s in manifest['domains'].values())
+    manifest['dropped']=dict(dropped)
+    def digest(path):
+        with Path(path).open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
+    manifest['files']={str(p.relative_to(out)):digest(p) for p in out.rglob('*.jsonl')}
+    manifest['exclusions']={str(p):digest(p) for p in exclude_paths if Path(p).is_file()}
+    manifest['missing_exclusions']=[str(p) for p in exclude_paths if not Path(p).is_file()]
+    manifest['decontamination_ready']=bool(decontam.fingerprints and decontam.ngrams and not manifest['missing_exclusions'])
+    manifest['admitted'] &= manifest['decontamination_ready']
 
     decontam.save_index(out / "decontam.json")
     (out / "MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

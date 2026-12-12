@@ -49,14 +49,29 @@ def unmap_spark_state_dict(state: dict[str, torch.Tensor], config) -> dict[str, 
 
 
 def atomic_save(path: str | Path, payload: dict) -> Path:
+    from specialist_rl.checkpoint_io import checkpoint_lock,storage_bytes,CheckpointSpaceError
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(target.suffix + ".tmp")
-    with open(tmp, "wb") as stream:
-        torch.save(payload, stream)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(tmp, target)
+    lock=os.environ.get('CI1_CHECKPOINT_LOCK',str(target.parent.parent/'.checkpoint.lock'))
+    reserve=int(os.environ.get('CI1_CHECKPOINT_RESERVE_BYTES','0'))
+    buffer=int(os.environ.get('CI1_CHECKPOINT_BUFFER_BYTES',str(64*2**20)))
+    if reserve<0 or buffer<0:raise ValueError('checkpoint reserve/buffer must be nonnegative')
+    with checkpoint_lock(lock):
+        estimate=int(storage_bytes(payload)*1.02)+64*2**20
+        if shutil.disk_usage(target.parent).free<reserve+buffer+estimate:
+            raise CheckpointSpaceError('checkpoint cannot fit above the configured disk reserve; previous checkpoint retained')
+        try:
+            with open(tmp, "wb") as stream:
+                torch.save(payload, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, target)
+            directory=os.open(target.parent,os.O_RDONLY)
+            try:os.fsync(directory)
+            finally:os.close(directory)
+        finally:
+            tmp.unlink(missing_ok=True)
     return target
 
 
@@ -71,8 +86,23 @@ def compact_optimizer_state(state_dict: dict) -> dict:
     }
 
 
-def restore_optimizer_state(optimizer, state_dict: dict) -> None:
+def restore_optimizer_state(optimizer, state_dict: dict, *, preserve_dtypes: bool = False) -> None:
     optimizer.load_state_dict(state_dict)
+    if preserve_dtypes:
+        # PyTorch normally casts moments to the parameter dtype on load. Preserve
+        # the native saved precision for exact v2 recovery (including FP32 moments).
+        def recover(saved, loaded):
+            if torch.is_tensor(saved):
+                return saved.to(device=loaded.device,dtype=saved.dtype)
+            if isinstance(saved,dict):return {k:recover(v,loaded[k]) for k,v in saved.items()}
+            if isinstance(saved,list):return [recover(v,loaded[i]) for i,v in enumerate(saved)]
+            if isinstance(saved,tuple):return tuple(recover(v,loaded[i]) for i,v in enumerate(saved))
+            return saved
+        for saved_group,live_group in zip(state_dict['param_groups'],optimizer.param_groups):
+            for saved_id,parameter in zip(saved_group['params'],live_group['params']):
+                if saved_id in state_dict['state']:
+                    optimizer.state[parameter]=recover(state_dict['state'][saved_id],optimizer.state[parameter])
+        return
     for group in optimizer.param_groups:
         for p in group["params"]:
             for name, value in optimizer.state.get(p, {}).items():

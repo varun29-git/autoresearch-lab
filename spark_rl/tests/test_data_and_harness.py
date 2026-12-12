@@ -135,6 +135,11 @@ class DataAndHarnessTests(unittest.TestCase):
             self.assertGreaterEqual(man["dropped"].get("contaminated", 0), 1)
             self.assertEqual(man["domains"]["math"]["train"] + man["domains"]["math"]["heldout"], 10)
             self.assertEqual(man["domains"]["agentic_harness"]["train"] + man["domains"]["agentic_harness"]["heldout"], 19)
+            pooled={json.loads(line)['id'] for line in (root/'out'/'mopd_pool.jsonl').read_text().splitlines()}
+            training={json.loads(line)['id'] for path in (root/'out').glob('*/train.jsonl') for line in path.read_text().splitlines()}
+            heldout={json.loads(line)['id'] for path in (root/'out').glob('*/heldout.jsonl') for line in path.read_text().splitlines()}
+            self.assertEqual(pooled,training)
+            self.assertFalse(pooled & heldout)
 
     def test_verifiers_and_rich_sdpo_feedback(self):
         code_item = {

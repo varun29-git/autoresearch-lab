@@ -6,6 +6,7 @@ from collections import defaultdict
 from spark_cpt import rl_rewards as R
 from spark_rl.agent_env import run_agent_episode
 from spark_rl.harness import verify_many
+from spark_rl.evaluation_evidence import EvaluationRecorder, compare_reports
 
 
 def evaluate_heldout_pools(
@@ -16,10 +17,13 @@ def evaluate_heldout_pools(
     tokenizer,
     dist,
     chunk_size: int = 32,
+    records_path=None,
+    checkpoint=None,
 ) -> dict:
     """Greedily evaluate held-out prompts across single-turn and multi-turn agentic pools."""
     sums: dict[tuple[str, str], float] = defaultdict(float)
     pools = sorted(heldout.keys())
+    recorder=EvaluationRecorder(records_path,checkpoint)
 
     for domain in pools:
         items = [it for idx, it in enumerate(heldout[domain]) if idx % dist.world == dist.rank]
@@ -34,10 +38,16 @@ def evaluate_heldout_pools(
                     turn_cap=int(item.get("cap", 2048)),
                 )
                 sums[(domain, "n")] += 1
-                sums[(domain, "accuracy")] += float(ep.success)
-                sums[(domain, "closed")] += 1.0 if ep.turns and not any(len(t.response_ids) == 0 for t in ep.turns) else 0.0
-                sums[(domain, "looped")] += 0.0
+                closed=bool(ep.turns) and all(getattr(t,'finished',False) for t in ep.turns)
+                accuracy=float(ep.success and closed)
+                sums[(domain, "accuracy")] += accuracy
+                text='\n'.join(tokenizer.decode(t.response_ids,skip_special_tokens=False) for t in ep.turns)
+                repeated=bool(R.looped(text))
+                sums[(domain, "closed")] += float(closed)
+                sums[(domain, "looped")] += float(repeated)
                 sums[(domain, "tokens")] += float(ep.total_generated_tokens)
+                recorder.add(domain,item,accuracy=accuracy,closed=closed,looped=repeated,
+                    tokens=ep.total_generated_tokens,cap_hit=not closed,response=text)
             continue
 
         for lo in range(0, len(items), chunk_size):
@@ -51,12 +61,16 @@ def evaluate_heldout_pools(
             texts = [tokenizer.decode(r["ids"][:-1] if r["finished"] else r["ids"], skip_special_tokens=False) for r in res]
             v_res = verify_many(chunk, texts, [bool(r["finished"]) for r in res])
             for it, r, txt, vr in zip(chunk, res, texts, v_res):
-                ok = float(vr.score) * float(vr.lang_ok)
+                closed=bool(r['finished'] and (it.get('mode','low')=='off' or '</think>' in txt))
+                ok = float(vr.score) * float(vr.lang_ok) * float(closed)
                 sums[(domain, "n")] += 1
                 sums[(domain, "accuracy")] += ok if it["check"] == "chrf" else float(vr.correct)
-                sums[(domain, "closed")] += float(r["finished"])
+                sums[(domain, "closed")] += float(closed)
                 sums[(domain, "looped")] += float(R.looped(txt))
                 sums[(domain, "tokens")] += float(len(r["ids"]))
+                recorder.add(domain,it,accuracy=ok if it['check']=='chrf' else float(vr.correct),
+                    closed=closed,looped=R.looped(txt),tokens=len(r['ids']),
+                    cap_hit=not r['finished'] and len(r['ids'])>=it['cap'],response=txt)
 
     keys = ("n", "accuracy", "closed", "looped", "tokens")
     flat = [sums[(d, k)] for d in pools for k in keys]
@@ -80,28 +94,8 @@ def evaluate_heldout_pools(
     report["_composite"] = composite
     report["_closed"] = closed
     report["_looped"] = looped
-    return report
+    return recorder.finish(report,dist)
 
 
-def compare_against_baseline(base: dict, cand: dict, *, max_domain_drop: float = 0.03) -> dict:
-    """Gate a candidate checkpoint: check composite improvement without severe regressions."""
-    regressions = []
-    for k, b_val in base.items():
-        if k.startswith("_") or k not in cand:
-            continue
-        delta = cand[k]["accuracy"] - b_val["accuracy"]
-        if delta < -max_domain_drop:
-            regressions.append({"domain": k, "base": b_val["accuracy"], "cand": cand[k]["accuracy"], "delta": round(delta, 4)})
-    passed = (
-        cand["_composite"] >= base["_composite"]
-        and cand["_closed"] >= base["_closed"] - 0.02
-        and cand["_looped"] <= max(0.015, 2.0 * base["_looped"])
-        and not regressions
-    )
-    return {
-        "passed": passed,
-        "composite_delta": round(cand["_composite"] - base["_composite"], 4),
-        "closed_delta": round(cand["_closed"] - base["_closed"], 4),
-        "looped_delta": round(cand["_looped"] - base["_looped"], 4),
-        "regressions": regressions,
-    }
+def compare_against_baseline(base: dict, cand: dict, **kwargs) -> dict:
+    return compare_reports(base,cand,**kwargs)
