@@ -42,6 +42,8 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--heldout-frac", type=float, default=0.2)
     ap.add_argument("--min-heldout", type=int, default=20)
+    ap.add_argument("--include-roman", action="store_true",
+                    help="also include the romanized Indic splits")
     args = ap.parse_args()
 
     from datasets import load_dataset
@@ -49,35 +51,38 @@ def main():
     rows = []
     for cfg in ("indicifeval-ground", "indicifeval-trans"):
         for lang in LANGS:
-            ds = load_dataset("ai4bharat/IndicIFEval", cfg, split=lang)
-            kept = 0
-            for r in ds:
-                ids = parse(r.get("instruction_id_list"))
-                kwargs = parse(r.get("kwargs"))
-                prompt = str(r.get("prompt") or "").strip()
-                if not ids or kwargs is None or not prompt:
-                    continue
-                key = str(r.get("key") or len(rows))
-                item_id = f"indicifeval/{cfg}/{lang}/{key}"
-                mode = deterministic_mode(item_id)
-                rows.append({
-                    "id": item_id,
-                    "family": item_id,
-                    "domain": "indic_if",
-                    "pool": "indic_if",
-                    "check": "ifeval_g",
-                    "gold": {"instruction_id_list": ids, "kwargs": kwargs},
-                    "user": prompt,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "tools": None,
-                    "lang": lang,
-                    "target": lang,
-                    "mode": mode,
-                    "cap": CAPS[mode],
-                    "source": f"ai4bharat/IndicIFEval:{cfg}:{lang}",
-                })
-                kept += 1
-            print(json.dumps({"cfg": cfg, "lang": lang, "kept": kept}), flush=True)
+            splits = [lang] + ([lang + "_roman"] if args.include_roman else [])
+            for split in splits:
+                ds = load_dataset("ai4bharat/IndicIFEval", cfg, split=split)
+                kept = 0
+                for r in ds:
+                    ids = parse(r.get("instruction_id_list"))
+                    kwargs = parse(r.get("kwargs"))
+                    prompt = str(r.get("prompt") or "").strip()
+                    if not ids or kwargs is None or not prompt:
+                        continue
+                    key = str(r.get("key") or len(rows))
+                    item_id = f"indicifeval/{cfg}/{split}/{key}"
+                    mode = deterministic_mode(item_id)
+                    rows.append({
+                        "id": item_id,
+                        "family": item_id,
+                        "domain": "indic_if",
+                        "pool": "indic_if",
+                        "check": "ifeval_g",
+                        "gold": {"instruction_id_list": ids, "kwargs": kwargs},
+                        "user": prompt,
+                        "messages": [{"role": "user", "content": prompt}],
+                        "tools": None,
+                        "lang": lang,
+                        "target": lang,
+                        "script": "roman" if split.endswith("_roman") else "native",
+                        "mode": mode,
+                        "cap": CAPS[mode],
+                        "source": f"ai4bharat/IndicIFEval:{cfg}:{split}",
+                    })
+                    kept += 1
+                print(json.dumps({"cfg": cfg, "split": split, "kept": kept}), flush=True)
 
     by_lang: dict[str, list[dict]] = {}
     for r in rows:
