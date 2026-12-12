@@ -198,6 +198,7 @@ class SparkBitNetLlama(BitNetLlama):
         embedding_dim = config.embedding_dim or config.dim
         projected = config.use_embedding_projection or embedding_dim != config.dim
         self.tok_embeddings = nn.Embedding(config.vocab_size, embedding_dim, padding_idx=config.pad_token_id)
+        self.lm_head = None
         self.embed_rot_in = nn.Linear(embedding_dim, config.dim, bias=False) if projected else nn.Identity()
         self.embed_rot_out = nn.Linear(config.dim, embedding_dim, bias=False) if projected else nn.Identity()
         self.dropout = nn.Dropout(config.dropout)
@@ -216,15 +217,18 @@ class SparkBitNetLlama(BitNetLlama):
             with torch.no_grad():
                 self.tok_embeddings.weight[config.pad_token_id].zero_()
 
+    @property
+    def output_weight(self):
+        return self.lm_head.weight if self.lm_head is not None else self.tok_embeddings.weight
+
 
 def _map_spark_state_dict(state, config: BitNetLlamaConfig) -> dict[str, torch.Tensor]:
     source = dict(state)
     embedding = source.pop("model.embedding.weight")
     lm_head = source.pop("lm_head.weight", None)
-    if lm_head is not None and lm_head is not embedding and not torch.equal(lm_head, embedding):
-        raise ValueError("Spark-X2.6-1.7B-Base requires a tied lm_head.weight")
-
     mapped = {"tok_embeddings.weight": embedding}
+    if lm_head is not None and lm_head is not embedding and not torch.equal(lm_head, embedding):
+        mapped["lm_head.weight"] = lm_head
     q_width = config.n_heads * config.head_dim
     kv_width = config.n_kv_heads * config.head_dim
     for index in range(config.n_layers):
@@ -313,6 +317,8 @@ def load_spark_x26(path, *, device="cpu", dtype=torch.bfloat16, **overrides) -> 
     mapped = _map_spark_state_dict(state, config)
     with torch.device("meta"):
         model = SparkBitNetLlama(config)
+        if "lm_head.weight" in mapped:
+            model.lm_head = nn.Linear(config.dim, config.vocab_size, bias=False)
     expected = set(model.state_dict())
     unexpected = set(mapped) - expected
     missing = expected - set(mapped)

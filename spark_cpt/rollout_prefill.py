@@ -5,6 +5,7 @@ cache is immediately usable by the existing global/local-ring decoder.
 """
 import torch
 import torch.nn.functional as F
+from spark_cpt.model_contract import output_weight_of
 
 
 @torch.no_grad()
@@ -62,4 +63,4 @@ def flash_prefill(sampler, ids, pads):
     tail = torch.arange(max(0, length - sampler.window), length, device=ids.device)
     sampler.slot_index[tail % sampler.window] = tail
     sampler.length = length
-    return F.linear(normed[last], model.tok_embeddings.weight).float()
+    return F.linear(normed[last], output_weight_of(model)).float()

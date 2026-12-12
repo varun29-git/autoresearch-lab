@@ -1,17 +1,14 @@
 """2026 post-training losses for untied/tied Spark models:
 GSPO sequence clipping, CISPO, POPO, SDPO rich-feedback self-distillation,
-RLSD decoupled sign/magnitude, and TrOPD + OPRD hidden-state distillation.
+RLSD decoupled sign/magnitude, and vocabulary/optional hidden-state distillation.
 """
 from __future__ import annotations
 
 import torch
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
-
-
-def output_weight_of(model) -> torch.Tensor:
-    """Return the active LM output projection weight (supports untied `lm_head`)."""
-    return getattr(model, "output_weight", model.tok_embeddings.weight)
+from spark_cpt.model_contract import output_weight_of
+from spark_cpt._vendor.trl_gkd import generalized_jsd_loss
 
 
 def _logp_chunk(hidden: torch.Tensor, weight: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
@@ -196,9 +193,18 @@ def _union_kl_chunk(
     divergence: str,
     kl_cap: float,
 ) -> torch.Tensor:
+    if top_k < 0:
+        raise ValueError('top_k must be nonnegative; zero selects the full vocabulary')
     s_logits = F.linear(s_hidden, s_weight[:vocab_rows]).float()
     with torch.no_grad():
         t_logits = F.linear(t_hidden, t_weight[:vocab_rows]).float()
+    if top_k == 0:
+        beta = {'forward_kl': 0.0, 'reverse_kl': 1.0, 'trust_reverse_kl': 1.0, 'js': 0.5}.get(divergence)
+        if beta is None:
+            raise ValueError(f'unknown distillation divergence: {divergence}')
+        return generalized_jsd_loss(s_logits, t_logits, beta=beta, temperature=1.0,
+                                    reduction='none').sum(-1)
+    with torch.no_grad():
         union = torch.zeros_like(s_logits, dtype=torch.bool)
         k = min(top_k, vocab_rows)
         union.scatter_(1, s_logits.topk(k, -1).indices, True)
@@ -217,11 +223,13 @@ def _union_kl_chunk(
         kl_t = (p_t * (t_logp - m)).sum(-1)
         kl_s = (p_s * (s_logp - m)).sum(-1)
         raw = 0.5 * (kl_t + kl_s)
-    else:
-        # Trust-region reverse KL (TrOPD)
+    elif divergence in ('reverse_kl', 'trust_reverse_kl'):
+        # The historical trust_reverse_kl name is a compatibility alias, not a trust-region guarantee.
         raw = (s_logp.exp() * union * (s_logp - t_logp)).sum(-1)
-    if kl_cap > 0:
-        raw = raw.clamp(max=kl_cap)
+    else:
+        raise ValueError(f'unknown distillation divergence: {divergence}')
+    # kl_cap is a diagnostic threshold. Hard-clamping the loss removes the
+    # corrective gradient exactly where teacher/student disagreement is largest.
     return raw
 
 
@@ -268,7 +276,7 @@ def sdpo_self_distill_loss(
     teacher_mask: torch.Tensor,
     targets: torch.Tensor | None = None,
     *,
-    top_k: int = 64,
+    top_k: int = 0,
     divergence: str = "js",
     kl_cap: float = 8.0,
     chunk: int = 1024,
@@ -282,7 +290,9 @@ def sdpo_self_distill_loss(
     if s_hs.numel() == 0:
         return student_hidden.sum() * 0.0, {"tokens": 0, "sdpo_kl": 0.0}
     y = targets[student_mask.bool()] if targets is not None else None
-    v_rows = min(student_weight.shape[0], teacher_weight.shape[0])
+    if student_weight.shape[0] != teacher_weight.shape[0]:
+        raise ValueError('SDPO requires aligned vocabulary heads; use an explicit qualified token support otherwise')
+    v_rows = student_weight.shape[0]
     vals = _kl_over_positions(
         s_hs,
         student_weight.to(s_hs.dtype),
@@ -296,7 +306,8 @@ def sdpo_self_distill_loss(
         chunk=chunk,
     )
     denom = float(normalizer if normalizer is not None else max(int(vals.numel()), 1))
-    return vals.sum() / denom, {"tokens": int(vals.numel()), "sdpo_kl": float(vals.detach().mean())}
+    return vals.sum() / denom, {"tokens": int(vals.numel()), "sdpo_kl": float(vals.detach().mean()),
+        "above_kl_threshold": float((vals.detach() > kl_cap).float().mean()) if kl_cap > 0 else 0.0}
 
 
 def oprd_representation_loss(
@@ -333,21 +344,23 @@ def mopd_consolidation_loss(
     mask: torch.Tensor,
     *,
     logits_kl_weight: float = 1.0,
-    oprd_weight: float = 0.5,
-    top_k: int = 128,
-    divergence: str = "trust_reverse_kl",
+    oprd_weight: float = 0.0,
+    top_k: int = 0,
+    divergence: str = "reverse_kl",
     kl_cap: float = 6.0,
     chunk: int = 1024,
     normalizer: float | None = None,
 ) -> tuple[torch.Tensor, dict[str, float | int]]:
-    """Combined LFM3/MiniCPM5 MOPD (TrOPD Trust-Region KL + OPRD representation loss)."""
+    """Chunked vocabulary distillation; top_k=0 uses the entire aligned vocabulary."""
     mask_b = mask.bool()
     s_hs = student_hidden[mask_b]
     t_hs = teacher_hidden[mask_b].detach()
     if s_hs.numel() == 0:
         return student_hidden.sum() * 0.0, {"tokens": 0, "kl": 0.0, "oprd": 0.0}
     y = targets[mask_b]
-    v_rows = min(student_weight.shape[0], teacher_weight.shape[0])
+    if student_weight.shape[0] != teacher_weight.shape[0]:
+        raise ValueError('MOPD requires aligned vocabulary heads; silent vocabulary truncation is forbidden')
+    v_rows = student_weight.shape[0]
     kl_vals = _kl_over_positions(
         s_hs,
         student_weight.to(s_hs.dtype),
@@ -360,14 +373,18 @@ def mopd_consolidation_loss(
         kl_cap=kl_cap,
         chunk=chunk,
     )
-    oprd_loss, oprd_stats = oprd_representation_loss(
-        student_hidden, teacher_hidden, mask_b, normalizer=normalizer
-    )
+    if oprd_weight:
+        oprd_loss, oprd_stats = oprd_representation_loss(
+            student_hidden, teacher_hidden, mask_b, normalizer=normalizer)
+    else:
+        oprd_loss=student_hidden.sum()*0.
+        oprd_stats={'cos_loss':0.}
     denom = float(normalizer if normalizer is not None else max(int(kl_vals.numel()), 1))
     kl_loss = kl_vals.sum() / denom
     total = logits_kl_weight * kl_loss + oprd_weight * oprd_loss
     return total, {
         "tokens": int(kl_vals.numel()),
         "kl": float(kl_vals.detach().mean()),
+        "above_kl_threshold": float((kl_vals.detach() > kl_cap).float().mean()) if kl_cap > 0 else 0.0,
         "oprd": float(oprd_stats["cos_loss"]),
     }

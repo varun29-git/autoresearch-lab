@@ -32,6 +32,8 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
+from spark_cpt.model_contract import output_weight_of
+
 from spark_cpt import rl_rewards as R
 from spark_cpt.rl_loss import opd_reverse_kl
 from spark_cpt.rl_select import prompt_ids
@@ -163,8 +165,8 @@ class OPDRun(Run):
                 with torch.no_grad():
                     teacher_hidden = self._forward_hidden(batch, teacher, box)
                 hidden = self._forward_hidden(batch)
-                loss, per_token = opd_reverse_kl(hidden, self.model.tok_embeddings.weight,
-                                                 (teacher_hidden, teacher.tok_embeddings.weight), mask,
+                loss, per_token = opd_reverse_kl(hidden, output_weight_of(self.model),
+                                                 (teacher_hidden, output_weight_of(teacher)), mask,
                                                  top_k=self.a.top_k, rows=teacher_rows, normalizer=max(tokens, 1.0))
                 loss.backward()
                 kl[name] += float(per_token.sum()); counted[name] += float(mask.sum())

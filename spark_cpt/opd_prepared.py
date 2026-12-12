@@ -17,6 +17,8 @@ import time
 import numpy as np
 import torch
 
+from spark_cpt.model_contract import output_weight_of
+
 from agent_rl.packing import pack
 from agent_rl.response_limits import completion_cap
 from spark_cpt.opd_budget import BUCKETS, TargetBudget
@@ -353,7 +355,7 @@ class PreparedOPDRun(Run):
                     hidden = timed('student_forward',lambda:self._forward_hidden(batch))
                     target = self._tensor(batch, 'targets').clamp_min(0)
                     values = timed('replay_head',lambda:token_logprobs(hidden,
-                        self.model.tok_embeddings.weight, target, mask, chunk=512))
+                        output_weight_of(self.model), target, mask, chunk=512))
                     normalizer=replay_targets if kind=='retention' else native_agent_targets
                     coefficient=(self.replay_coefficient if kind=='retention' else
                                  getattr(self.a,'native_agent_coefficient',.2))
@@ -365,15 +367,15 @@ class PreparedOPDRun(Run):
                     with torch.no_grad():
                         teacher_hidden = timed('teacher_forward',lambda:self._forward_hidden(batch, self.teacher, self.teacher_box))
                     hidden = timed('student_forward',lambda:self._forward_hidden(batch))
-                    loss, values = timed('opd_head',lambda:exact_reverse_kl(hidden, self.model.tok_embeddings.weight,
-                        teacher_hidden, self.teacher.tok_embeddings.weight, mask, self.support,
+                    loss, values = timed('opd_head',lambda:exact_reverse_kl(hidden, output_weight_of(self.model),
+                        teacher_hidden, output_weight_of(self.teacher), mask, self.support,
                         chunk=512, normalizer=max(opd_targets, 1),
                         engine=getattr(self.a, 'opd_head', 'reference')))
                     if (getattr(self.a,'trace_every',0) and self.state['step']%self.a.trace_every==0
                             and bucket not in self._traced_buckets):
                         self._traced_buckets.add(bucket)
-                        facts=distribution_sample(hidden,self.model.tok_embeddings.weight,
-                            teacher_hidden,self.teacher.tok_embeddings.weight,mask,self.support)
+                        facts=distribution_sample(hidden,output_weight_of(self.model),
+                            teacher_hidden,output_weight_of(self.teacher),mask,self.support)
                         for fact in facts:
                             row,at=fact['row'],fact['position']
                             segment=batch[row]['segments'][at]

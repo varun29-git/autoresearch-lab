@@ -23,6 +23,7 @@ import contextlib
 
 import torch
 import torch.nn.functional as functional
+from spark_cpt.model_contract import output_weight_of
 
 
 class _Context:
@@ -203,7 +204,7 @@ class Sampler:
         finally:
             _ACTIVE.pop()
         hidden = model.embed_rot_out(model.norm(hidden[:, -1:]))
-        return functional.linear(hidden, model.tok_embeddings.weight)[:, 0].float()
+        return functional.linear(hidden, output_weight_of(model))[:, 0].float()
 
     def _grouped(self, mask):
         """[B, Tq, Tk] -> [B, 1, groups * Tq, Tk] in the grouped-query layout."""
@@ -381,7 +382,7 @@ class Sampler:
             activations = functional.gelu(first) * up
             hidden = hidden + layer.ffn_out_norm(functional.linear(ffn.ffn_sub_norm(activations), ffn.down_proj.weight))
         hidden = model.embed_rot_out(model.norm(hidden))
-        s["logits"][:rows] = functional.linear(hidden, model.tok_embeddings.weight)[:, 0].float()
+        s["logits"][:rows] = functional.linear(hidden, output_weight_of(model))[:, 0].float()
 
     def _step_kernels(self, rows, length, hidden, local_rotary, full_rotary, slot):
         """``_step`` on the Triton decode kernels; ``hidden`` [rows, dim] is updated in place."""
@@ -414,7 +415,7 @@ class Sampler:
             after = layers[index + 1].attn_norm if index + 1 < len(layers) else model.norm
             decode_kernels.add_rms_norm(hidden, functional.linear(activations, ffn.down_proj.weight),
                                         after.weight, after.eps, normed)
-        s["logits"][:rows] = functional.linear(normed, model.tok_embeddings.weight).float()
+        s["logits"][:rows] = functional.linear(normed, output_weight_of(model)).float()
 
     def _capture(self, rows, length):
         if self._pool is None:

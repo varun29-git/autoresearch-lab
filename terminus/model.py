@@ -597,6 +597,11 @@ class BitNetLlama(nn.Module):
             with torch.no_grad():
                 self.tok_embeddings.weight[config.pad_token_id].zero_()
 
+    @property
+    def output_weight(self):
+        """The embedding/head projection; Spark may explicitly untie these."""
+        return self.tok_embeddings.weight
+
     def forward(self, input_ids, targets=None, attention_mask=None, *, return_logits=True, document_layout=None):
         if input_ids.ndim != 2 or min(input_ids.shape) <= 0 or input_ids.dtype != torch.long:
             raise ValueError("input_ids must be nonempty int64 [batch, sequence]")
@@ -643,17 +648,18 @@ class BitNetLlama(nn.Module):
             else:
                 hidden = layer(hidden, cos, sin, attention_mask, document_layout=document_layout)
         hidden = self.embed_rot_out(self.norm(hidden))
-        logits = functional.linear(hidden, self.tok_embeddings.weight) if return_logits else None
+        output_weight = self.output_weight
+        logits = functional.linear(hidden, output_weight) if return_logits else None
         loss = loss_sum = loss_tokens = None
         if targets is not None:
             loss_tokens = targets.ne(-100).sum()
             if logits is None:
                 if self.config.loss_backend == "checkpoint":
-                    loss_sum = chunked_cross_entropy_sum(hidden, self.tok_embeddings.weight, targets, self.config.loss_chunk_size)
+                    loss_sum = chunked_cross_entropy_sum(hidden, output_weight, targets, self.config.loss_chunk_size)
                 else:
                     from .loss import streaming_cross_entropy_sum
 
-                    loss_sum = streaming_cross_entropy_sum(hidden, self.tok_embeddings.weight, targets,
+                    loss_sum = streaming_cross_entropy_sum(hidden, output_weight, targets,
                         self.config.loss_chunk_size,
                         backend=self.config.loss_backend if self.config.loss_backend.startswith("triton") else "torch",
                         wgrad_recipe=self.config.fp8_wgrad_recipe)
@@ -695,7 +701,7 @@ class BitNetLlama(nn.Module):
         if last_logits_only:
             hidden = hidden[:, -1:]
         hidden = self.embed_rot_out(self.norm(hidden))
-        logits = functional.linear(hidden, self.tok_embeddings.weight) if return_logits else None
+        logits = functional.linear(hidden, self.output_weight) if return_logits else None
         return {"logits": logits, "loss": None, "loss_tokens": None}, cache
 
     def clear_fp8_weight_cache(self):

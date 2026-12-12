@@ -59,6 +59,18 @@ def test_fast_step_is_the_default_for_dense_spark():
     assert Sampler(tiny(4)).fast
 
 
+def test_untied_head_shared_sampler_matches_full_sequence():
+    model=tiny(8,seed=91)
+    model.lm_head=torch.nn.Linear(model.config.dim,model.config.vocab_size,bias=False)
+    prompt=[5,6,7]
+    want,want_logp=greedy_reference(model,prompt,6,())
+    for fast in (False,True):
+        with rollout_attention():
+            result=Sampler(model,eos_ids=(),fast=fast,kernels=False).generate([prompt],[6],group=1,temperature=0.)[0]
+        assert result['ids']==want
+        assert max(abs(a-b) for a,b in zip(result['logp'],want_logp))<1e-3
+
+
 def test_fast_matches_reference_when_rows_finish_at_different_times():
     model = tiny(8, seed=3)
     prompts, caps = [[5, 6, 7], [9, 10], [11, 12, 13, 14], [20]], [30, 3, 17, 9]
