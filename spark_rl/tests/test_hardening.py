@@ -191,6 +191,15 @@ class DataAndScoringContractTests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_checkpoint_io_failure_reaches_every_rank(self):
+        from spark_rl.checkpoint import rank_zero_io
+        def fail():raise OSError('volume full')
+        with self.assertRaisesRegex(RuntimeError,'volume full'):rank_zero_io(Dist(),fail)
+        peer=SimpleNamespace(rank=1,gather_objects=lambda _:['OSError: volume full',None],
+                             barrier=lambda:self.fail('peer must fail before another barrier'))
+        with self.assertRaisesRegex(RuntimeError,'volume full'):
+            rank_zero_io(peer,lambda:self.fail('peer must not write root checkpoint'))
+
     def test_insufficient_disk_preserves_previous_checkpoint(self):
         from specialist_rl.checkpoint_io import CheckpointSpaceError
         with tempfile.TemporaryDirectory() as tmp:

@@ -9,6 +9,17 @@ import shutil
 import torch
 
 
+def rank_zero_io(dist,write):
+    """Propagate storage failure to every rank instead of stranding peers."""
+    error=None
+    if dist.rank==0:
+        try:write()
+        except Exception as exc:error=f'{type(exc).__name__}: {exc}'
+    errors=dist.gather_objects(error)
+    if any(errors):raise RuntimeError('rank-zero storage operation failed: '+next(e for e in errors if e))
+    dist.barrier()
+
+
 def unmap_spark_state_dict(state: dict[str, torch.Tensor], config) -> dict[str, torch.Tensor]:
     """Invert ``terminus.spark._map_spark_state_dict`` cleanly for Spark2_5 HF export."""
     out: dict[str, torch.Tensor] = {}

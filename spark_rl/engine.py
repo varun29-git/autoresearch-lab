@@ -26,6 +26,7 @@ from spark_rl.agent_env import (
 )
 from spark_rl.checkpoint import (
     atomic_save,
+    rank_zero_io,
     export_hf_safetensors,
     prune_checkpoints,
 )
@@ -669,7 +670,7 @@ class SpecialistTrainer:
     def save_step(self, name: str) -> Path:
         path = self.output / name
         rng_by_rank = self.dist.gather_objects(capture_rng())
-        if self.dist.rank == 0:
+        def write():
             atomic_save(
                 path,
                 {
@@ -689,7 +690,7 @@ class SpecialistTrainer:
                 keep_last=self.keep_last,
                 pinned=[self.output / "ckpt-best.pt"],
             )
-        self.dist.barrier()
+        rank_zero_io(self.dist,write)
         return path
 
     def run(self) -> dict:
@@ -773,7 +774,7 @@ class SpecialistTrainer:
         best = torch.load(best_ckpt, map_location="cpu", weights_only=False)
         assert_resume_contract(best,self.contract)
         self.model.load_state_dict(best["model"], strict=True)
-        if self.dist.rank == 0:
+        def export():
             export_hf_safetensors(
                 self.model,
                 self.init_dir,
@@ -782,7 +783,7 @@ class SpecialistTrainer:
                           'promotion':best['state'].get('promotion'), 'contract':self.contract,
                           'independent_final_qualification':'required'},
             )
-        self.dist.barrier()
+        rank_zero_io(self.dist,export)
         return {"domain": self.domain, "best": self.state["best"], "best_ckpt": str(best_ckpt)}
 
 
@@ -945,11 +946,11 @@ def run_mopd_consolidation(
         state['domain_cursors']=dict(consolidator.domain_cursors)
         state['domain_tokens']=dict(consolidator.domain_tokens)
         rng=dist.gather_objects(capture_rng())
-        if dist.rank==0:
+        def write():
             atomic_save(latest_path,dict(model={k:v.detach().cpu() for k,v in student.state_dict().items()},
                 optimizer=opt.state_dict(),state=state,contract=contract,world_size=dist.world,rng_by_rank=rng,
                 checkpoint_format='spark_rl_exact_v2'))
-        dist.barrier()
+        rank_zero_io(dist,write)
     if resume:
         if not latest_path.is_file() or not best_path.is_file():raise ValueError('consolidation recovery checkpoints missing')
         payload=torch.load(latest_path,map_location='cpu',weights_only=False,mmap=True)
@@ -966,9 +967,9 @@ def run_mopd_consolidation(
                 records_path=out/'evaluations'/'parent',checkpoint={'sha256':parent_sha})
         best_comp=base_rep['_composite']
         state=dict(step=0,baseline=base_rep,best_composite=best_comp,promotion=None)
-        if dist.rank==0:
-            atomic_save(best_path,dict(model={k:v.detach().cpu() for k,v in sampler_shell.state_dict().items()},
-                contract=contract,kind='released_parent_fallback'))
+        rank_zero_io(dist,lambda:atomic_save(best_path,dict(
+            model={k:v.detach().cpu() for k,v in sampler_shell.state_dict().items()},
+            contract=contract,kind='released_parent_fallback')))
         save_latest(state)
 
     signal.signal(signal.SIGTERM,_handle_signal)
@@ -994,9 +995,9 @@ def run_mopd_consolidation(
             if rep["_composite"] > best_comp and gate['passed']:
                 best_comp = rep["_composite"]
                 state.update(best_composite=best_comp,promotion=gate)
-                if dist.rank==0:
-                    atomic_save(best_path,dict(model={k:v.detach().cpu() for k,v in student.state_dict().items()},
-                        contract=contract,promotion=gate,step=step+1))
+                rank_zero_io(dist,lambda:atomic_save(best_path,dict(
+                    model={k:v.detach().cpu() for k,v in student.state_dict().items()},
+                    contract=contract,promotion=gate,step=step+1)))
             dist.barrier()
             save_latest(state)
 
@@ -1004,11 +1005,11 @@ def run_mopd_consolidation(
     if best_path.is_file():
         best = torch.load(best_path, map_location="cpu", weights_only=False)
         student.load_state_dict(best["model"], strict=True)
-    if dist.rank == 0:
+    def export():
         export_hf_safetensors(student, init_p, export_dir, metadata={"teachers": sorted(teacher_ckpts), "oprd_weight": oprd_weight, "best_composite": best_comp,
             'contract':contract,'promotion':state['promotion'],'domain_tokens':state['domain_tokens'],
             'independent_final_qualification':'required'})
-    dist.barrier()
+    rank_zero_io(dist,export)
     return {"export_dir": str(export_dir), "best_composite": best_comp, "resident_teachers": resident_teachers, "oprd_weight": oprd_weight}
 
 
@@ -1059,8 +1060,8 @@ def run_eval_gate(
     if baseline_report_path and Path(baseline_report_path).is_file():
         baseline=json.loads(Path(baseline_report_path).read_text(encoding='utf-8'))
         out["gate"] = compare_against_baseline(baseline.get('report',baseline),report)
-    if dist.rank == 0:
+    def write_report():
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
         Path(output_path).write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
-    dist.barrier()
+    rank_zero_io(dist,write_report)
     return out

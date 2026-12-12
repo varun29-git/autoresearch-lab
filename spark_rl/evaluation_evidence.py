@@ -21,12 +21,18 @@ class EvaluationRecorder:
 
     def finish(self, report, dist):
         report['_checkpoint']=self.checkpoint
+        error=None
         if self.path:
             # A replay after a crash must create a new immutable evidence set.
             attempt=dist.gather_objects(uuid.uuid4().hex if dist.rank==0 else None)[0]
-            directory=Path(self.path)/attempt;directory.mkdir(parents=True,exist_ok=True)
-            with (directory/f'rank-{dist.rank}.jsonl').open('x',encoding='utf-8') as out:
-                for row in self.rows:out.write(json.dumps(row,ensure_ascii=False)+'\n')
+            directory=Path(self.path)/attempt
+            try:
+                directory.mkdir(parents=True,exist_ok=True)
+                with (directory/f'rank-{dist.rank}.jsonl').open('x',encoding='utf-8') as out:
+                    for row in self.rows:out.write(json.dumps(row,ensure_ascii=False)+'\n')
+            except Exception as exc:error=f'{type(exc).__name__}: {exc}'
+        errors=dist.gather_objects(error)
+        if any(errors):raise RuntimeError('evaluation evidence write failed: '+next(e for e in errors if e))
         compact=[{k:v for k,v in r.items() if k not in ('response','checkpoint')} for r in self.rows]
         rows=[r for shard in dist.gather_objects(compact) for r in shard]
         if len({r['id'] for r in rows})!=len(rows):raise ValueError('duplicate evaluation IDs')
