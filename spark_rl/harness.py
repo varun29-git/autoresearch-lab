@@ -310,11 +310,9 @@ def verify_completion(item: dict, text: str, *, finished: bool) -> VerifyResult:
         ids = gold["instruction_id_list"]
         kwargs = gold["kwargs"]
         score, feedback = _check_ifeval_details(item["user"], answer, ids, kwargs)
-        if check == "ifeval_g":
-            real = R.answered(text, target_lang, ids, kwargs, item["user"])
-            if not real:
-                score = 0.0
-                feedback = (feedback + f" Output failed target language/script gate for `{target_lang}`.").strip()
+        # Official strict constraints determine IF correctness. Language is
+        # checked separately; an arbitrary minimum prose length penalizes valid
+        # concise/structured answers and is not part of the benchmark contract.
     elif check == "rlvr_if":
         from spark_cpt.antidoom_v3 import verify_rlvr_if
         score = 1.0 if verify_rlvr_if(text, gold, item["user"]) else 0.0

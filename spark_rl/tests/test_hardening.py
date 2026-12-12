@@ -105,6 +105,14 @@ class ModelAndLossContractTests(unittest.TestCase):
 
 
 class DataAndScoringContractTests(unittest.TestCase):
+    def test_valid_short_instruction_answer_is_not_subject_to_prose_length_floor(self):
+        from spark_rl.harness import verify_completion
+        row=dict(id='short-if',check='ifeval_g',user='Answer in two words.',lang='en',mode='off',
+                 gold={'instruction_id_list':['length_constraints:number_words'],
+                       'kwargs':[{'num_words':2,'relation':'at most'}]})
+        with patch('spark_rl.harness._check_ifeval_details',return_value=(1.,'')):
+            self.assertTrue(verify_completion(row,'Hello world',finished=True).correct)
+
     def test_unclosed_agent_turns_cannot_execute_tools(self):
         from spark_rl.agent_env import builtin_workspace_tasks,run_agent_episode
         task=builtin_workspace_tasks()[0]
