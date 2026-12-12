@@ -47,36 +47,37 @@ def main():
     from datasets import load_dataset
 
     rows = []
-    for lang in LANGS:
-        ds = load_dataset("ai4bharat/IndicIFEval", "indicifeval-ground", split=lang)
-        kept = 0
-        for r in ds:
-            ids = parse(r.get("instruction_id_list"))
-            kwargs = parse(r.get("kwargs"))
-            prompt = str(r.get("prompt") or "").strip()
-            if not ids or kwargs is None or not prompt:
-                continue
-            key = str(r.get("key") or len(rows))
-            item_id = f"indicifeval/{lang}/{key}"
-            mode = deterministic_mode(item_id)
-            rows.append({
-                "id": item_id,
-                "family": item_id,
-                "domain": "indic_if",
-                "pool": "indic_if",
-                "check": "ifeval_g",
-                "gold": {"instruction_id_list": ids, "kwargs": kwargs},
-                "user": prompt,
-                "messages": [{"role": "user", "content": prompt}],
-                "tools": None,
-                "lang": lang,
-                "target": lang,
-                "mode": mode,
-                "cap": CAPS[mode],
-                "source": f"ai4bharat/IndicIFEval:indicifeval-ground:{lang}",
-            })
-            kept += 1
-        print(json.dumps({"lang": lang, "kept": kept}), flush=True)
+    for cfg in ("indicifeval-ground", "indicifeval-trans"):
+        for lang in LANGS:
+            ds = load_dataset("ai4bharat/IndicIFEval", cfg, split=lang)
+            kept = 0
+            for r in ds:
+                ids = parse(r.get("instruction_id_list"))
+                kwargs = parse(r.get("kwargs"))
+                prompt = str(r.get("prompt") or "").strip()
+                if not ids or kwargs is None or not prompt:
+                    continue
+                key = str(r.get("key") or len(rows))
+                item_id = f"indicifeval/{cfg}/{lang}/{key}"
+                mode = deterministic_mode(item_id)
+                rows.append({
+                    "id": item_id,
+                    "family": item_id,
+                    "domain": "indic_if",
+                    "pool": "indic_if",
+                    "check": "ifeval_g",
+                    "gold": {"instruction_id_list": ids, "kwargs": kwargs},
+                    "user": prompt,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "tools": None,
+                    "lang": lang,
+                    "target": lang,
+                    "mode": mode,
+                    "cap": CAPS[mode],
+                    "source": f"ai4bharat/IndicIFEval:{cfg}:{lang}",
+                })
+                kept += 1
+            print(json.dumps({"cfg": cfg, "lang": lang, "kept": kept}), flush=True)
 
     by_lang: dict[str, list[dict]] = {}
     for r in rows:
