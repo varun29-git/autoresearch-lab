@@ -450,14 +450,14 @@ def main():
 
     from terminus.document_attention import DocumentLayout
 
-    def taught(b):
+    def taught_mask(b):
         mask = b["targets"] != -100 if a.teacher_all_tokens else b["teach"]
         return torch.from_numpy(mask) if teacher is not None and mask.any() else None
 
     def prepare(update):
         batches, counts, languages = data.update(update * accumulation, accumulation)
         ready = [(torch.from_numpy(b["inputs"]), torch.from_numpy(b["targets"]),
-                  DocumentLayout.from_cpu(b["positions"], b["segment_ids"]), taught(b))
+                  DocumentLayout.from_cpu(b["positions"], b["segment_ids"]), taught_mask(b))
                  for b in batches]
         return ready, counts, languages
 
@@ -513,7 +513,7 @@ def main():
         for group in optimizer.param_groups: group["lr"] = group["base_lr"] * scale
         model.zero_grad(set_to_none=True)
         loss_sum = torch.zeros((), device="cuda", dtype=torch.float64); valid = torch.zeros_like(loss_sum)
-        kl_sum, taught = torch.zeros_like(loss_sum), torch.zeros_like(loss_sum)
+        kl_sum, taught_sum = torch.zeros_like(loss_sum), torch.zeros_like(loss_sum)
         taught_ce = torch.zeros_like(loss_sum)
         for number, (x, y, layout, teach) in enumerate(batches):
             x, y, layout = x.cuda(non_blocking=True), y.cuda(non_blocking=True), layout.to("cuda")
@@ -531,14 +531,14 @@ def main():
                                               output_weight_of(teacher), y, teach, a.teacher_chunk,
                                               a.teacher_rows)
                         loss = loss + a.teacher_weight * (kl - ce)
-                        kl_sum.add_(kl.detach().double()); taught.add_(teach.sum().double())
+                        kl_sum.add_(kl.detach().double()); taught_sum.add_(teach.sum().double())
                         taught_ce.add_(ce.detach().double())
                         student_box.clear(); teacher_box.clear(); del kl, ce
                     loss = loss * (world / targets)
                 loss.backward()
             loss_sum.add_(result["loss_sum"].detach().double()); valid.add_(result["loss_tokens"].detach().double())
             del loss, result, x, y, layout, teach
-        summary = torch.stack((loss_sum, valid, kl_sum, taught,taught_ce))
+        summary = torch.stack((loss_sum, valid, kl_sum, taught_sum,taught_ce))
         if distributed: dist.all_reduce(summary)
         total, scored, kl_total, taught_total,taught_ce_total = summary.tolist(); loss_value = total / targets
         source_totals = {}

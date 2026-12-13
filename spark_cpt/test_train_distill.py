@@ -114,3 +114,21 @@ def test_identical_teacher_gives_zero_kl_and_no_positions_give_zero():
     assert abs(float(kl)) < 1e-4
     kl, ce = distill_sums(hidden, hidden, weight, weight, targets, torch.zeros(1, 5, dtype=torch.bool), chunk=2)
     assert float(kl) == 0 and float(ce) == 0
+
+
+def test_nested_helpers_are_not_shadowed_by_loop_accumulators():
+    """The prefetch thread calls these helpers while the loop runs.
+
+    A loop accumulator named like a nested helper (``taught``) silently turned
+    the helper into a Tensor and crashed the prefetch thread once batches grew.
+    """
+    import ast
+    from pathlib import Path
+    tree = ast.parse(Path(__file__).with_name("train.py").read_text())
+    main = next(node for node in tree.body
+                if isinstance(node, ast.FunctionDef) and node.name == "main")
+    helpers = {node.name for node in main.body if isinstance(node, ast.FunctionDef)}
+    assert helpers
+    assigned = {target.id for node in ast.walk(main) if isinstance(node, ast.Assign)
+                for target in node.targets if isinstance(target, ast.Name)}
+    assert not helpers & assigned, f"loop variables shadow helpers: {sorted(helpers & assigned)}"
