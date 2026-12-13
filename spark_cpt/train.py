@@ -369,6 +369,8 @@ def main():
     teacher = student_box = teacher_box = None
     if a.teacher:
         teacher, _ = build_model(a, data.length, path=a.teacher)
+        from spark_cpt.model_contract import assert_independent_models
+        assert_independent_models(student=model,reference=teacher)
         student_box, teacher_box = final_hidden(model), final_hidden(teacher)
     optimizer = build_optimizer(model, a)
     trained = [p for group in optimizer.param_groups for p in group["params"]]
@@ -512,6 +514,7 @@ def main():
         model.zero_grad(set_to_none=True)
         loss_sum = torch.zeros((), device="cuda", dtype=torch.float64); valid = torch.zeros_like(loss_sum)
         kl_sum, taught = torch.zeros_like(loss_sum), torch.zeros_like(loss_sum)
+        taught_ce = torch.zeros_like(loss_sum)
         for number, (x, y, layout, teach) in enumerate(batches):
             x, y, layout = x.cuda(non_blocking=True), y.cuda(non_blocking=True), layout.to("cuda")
             sync = contextlib.nullcontext() if not distributed or number + 1 == len(batches) else network.no_sync()
@@ -529,14 +532,25 @@ def main():
                                               a.teacher_rows)
                         loss = loss + a.teacher_weight * (kl - ce)
                         kl_sum.add_(kl.detach().double()); taught.add_(teach.sum().double())
+                        taught_ce.add_(ce.detach().double())
                         student_box.clear(); teacher_box.clear(); del kl, ce
                     loss = loss * (world / targets)
                 loss.backward()
             loss_sum.add_(result["loss_sum"].detach().double()); valid.add_(result["loss_tokens"].detach().double())
             del loss, result, x, y, layout, teach
-        summary = torch.stack((loss_sum, valid, kl_sum, taught))
+        summary = torch.stack((loss_sum, valid, kl_sum, taught,taught_ce))
         if distributed: dist.all_reduce(summary)
-        total, scored, kl_total, taught_total = summary.tolist(); loss_value = total / targets
+        total, scored, kl_total, taught_total,taught_ce_total = summary.tolist(); loss_value = total / targets
+        source_totals = {}
+        if a.exact_posttraining:
+            local={k[7:]:int(v) for k,v in counts.items() if k.startswith('source/')}
+            gathered=[None]*world
+            if distributed:dist.all_gather_object(gathered,local)
+            else:gathered=[local]
+            merged=Counter()
+            for mine in gathered:merged.update(mine)
+            if sum(merged.values())!=targets:raise RuntimeError('source target accounting differs from trained masks')
+            source_totals=dict(merged)
         if scored != targets: raise RuntimeError("scored targets differ from the data plan")
         if not math.isfinite(loss_value) or loss_value > a.max_loss:
             raise RuntimeError(f"loss {loss_value} at update {state['update'] + 1}: stopping before the optimizer step")
@@ -546,6 +560,9 @@ def main():
         optimizer.step()
         torch.cuda.synchronize(); seconds = time.perf_counter() - begin
         state["update"] += 1; state["tokens"] += targets; state["content_tokens"] += content
+        if a.exact_posttraining:
+            cumulative=Counter(state.get('tokens_by_source',{}));cumulative.update(source_totals)
+            state['tokens_by_source']=dict(cumulative)
         if primary:
             mix = Counter(data.mixture.locate(i)[0]["leaf"].split("/")[0]
                           for i in range((state["update"] - 1) * sequences, state["update"] * sequences))
@@ -553,8 +570,12 @@ def main():
                  "lr": a.peak_lr * scale, "tokens": state["tokens"], "content_tokens": state["content_tokens"],
                  "seconds": round(seconds, 2), "tokens_per_second_per_gpu": round(targets / world / seconds),
                  "sequences_by_language": dict(sorted(mix.items())),
+                 **({'targets_by_source':source_totals,'tokens_by_source':state['tokens_by_source']} if a.exact_posttraining else {}),
                  **({"teacher_kl": round(kl_total / max(taught_total, 1), 5),
                      "taught_share": round(taught_total / targets, 4)} if teacher is not None else {}),
+                 **({'code_ce':round((total-taught_ce_total)/max(targets-taught_total,1),5),
+                      'optimized_loss':round((total+a.teacher_weight*(kl_total-taught_ce_total))/targets,5)}
+                    if a.exact_posttraining and teacher is not None else {}),
                  "peak_memory_gib": round(torch.cuda.max_memory_allocated() / 2**30, 1)})
         if primary and (out / "STOP").exists(): stop.append("STOP file")
         if a.exact_posttraining and time.time() >= a.posttraining_deadline:

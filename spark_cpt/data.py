@@ -157,13 +157,16 @@ class SparkPackedData:
         inputs = np.asarray(payload[number]).astype(np.int64)
         targets, positions, segment_ids = decode(inputs, descriptor, mask_continuation=self.mask_continuation)
         teach = np.zeros(len(inputs), dtype=bool)
+        source_targets = Counter()
         for item in descriptor["segments"]:
+            source=item.get('document',{}).get('source','unknown')
+            source_targets[source]+=int(np.count_nonzero(targets[item['start']:item['end']]!=-100))
             if item.get("document", {}).get("source") in self.teacher_sources:
                 teach[item["start"]:item["end"]] = True
         teach &= targets != -100
         return {"inputs": inputs, "targets": targets, "positions": positions, "segment_ids": segment_ids,
                 "teach": teach, "language": shard["leaf"].split("/")[0], "leaf": shard["leaf"],
-                "content_tokens": descriptor["content_tokens"]}
+                "content_tokens": descriptor["content_tokens"],"source_targets":dict(source_targets)}
 
     def indices(self, micro_step):
         start = micro_step * self.microbatch * self.world
@@ -182,6 +185,7 @@ class SparkPackedData:
                 counts["targets"] += int(np.count_nonzero(row["targets"] != -100))
                 counts["content_tokens"] += row["content_tokens"]; counts["slots"] += self.length
                 counts["teach"] += int(np.count_nonzero(row["teach"]))
+                for source,targets in row['source_targets'].items():counts['source/'+source]+=targets
                 languages[row["language"]] += 1
             batches.append({name: np.stack([row[name] for row in rows])
                             for name in ("inputs", "targets", "positions", "segment_ids", "teach")})
