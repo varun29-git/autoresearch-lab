@@ -84,6 +84,11 @@ def arguments():
     p.add_argument("--max-updates", type=int, default=0)
     p.add_argument("--checkpoint-interval", type=int, default=240)
     p.add_argument("--milestone-interval", type=int, default=960)
+    p.add_argument("--exact-posttraining", action="store_true",
+                   help="MI300X-only posttraining with pinned runtime, rank RNG and reserved checkpoint space")
+    p.add_argument("--runtime-receipt", help="external JSON receipt binding source files and data admission")
+    p.add_argument("--posttraining-deadline", type=float, default=0,
+                   help="absolute UTC Unix timestamp; stop at the next safe update boundary")
     p.add_argument("--keep-continuation-bos-target", action="store_true")
     p.add_argument("--skip-data-hashes", action="store_true")
     p.add_argument("--teacher", help="frozen Spark safetensors directory to distill from")
@@ -337,6 +342,12 @@ def main():
     if distributed:
         import torch.distributed as dist
         dist.init_process_group("nccl")
+    posttraining = None
+    if a.exact_posttraining:
+        from spark_rl.posttraining_contract import admit_runtime, require_mi300x, seed_rank
+        require_mi300x(torch, torch.cuda.current_device(), world)
+        posttraining = admit_runtime(a.runtime_receipt, a.receipts, a.posttraining_deadline)
+        seed_rank(a.seed, rank)
     out = Path(a.output); primary = rank == 0
     if a.decay_tokens and not a.total_tokens: raise ValueError("decay needs --total-tokens")
     data = SparkPackedData(a.receipts, a.data_root, seed=a.seed, block_sequences=a.block_sequences,
@@ -385,6 +396,10 @@ def main():
         "sources": {name: file_sha(Path(__file__).with_name(name))
                     for name in ("train.py", "data.py", "fast_spark.py") + (("qat.py",) if a.qat else ())},
     }
+    if posttraining is not None:
+        contract['exact_posttraining'] = posttraining
+        contract['continue_from_sha256'] = file_sha(a.continue_from) if a.continue_from else None
+        contract['teacher_model_sha256'] = file_sha(Path(a.teacher)/'model.safetensors') if a.teacher else None
     fixed = {k: v for k, v in contract.items() if k != "init_sha256"}
     identity = hashlib.sha256(json.dumps(fixed, sort_keys=True).encode()).hexdigest()
 
@@ -402,6 +417,9 @@ def main():
         model.load_state_dict(loaded["model"], strict=True)
         if checkpoints:
             optimizer.load_state_dict(loaded["optimizer"]); state = dict(loaded["state"])
+            if a.exact_posttraining:
+                from spark_rl.posttraining_contract import restore_rank_rng
+                restore_rank_rng(loaded, rank=rank, world=world, device=torch.device('cuda'))
         elif not a.weights_only:
             if not a.train_rows_from and not loaded["contract"]["train_rows_from"]:
                 optimizer.load_state_dict(loaded["optimizer"])
@@ -443,6 +461,8 @@ def main():
 
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append("SIGTERM"))
+    if a.exact_posttraining:
+        signal.signal(signal.SIGINT, lambda *_: stop.append('SIGINT'))
 
     def log(row):
         with (out / "events.jsonl").open("a") as handle: handle.write(json.dumps(row) + "\n")
@@ -455,6 +475,13 @@ def main():
              "seconds": round(time.time() - begin, 1), "summary": report.pop("_summary"), "groups": report})
 
     def checkpoint(final=False):
+        if a.exact_posttraining:
+            from spark_rl.posttraining_contract import save_checkpoint
+            save_checkpoint(out=out, model=model, optimizer=optimizer, state=state,
+                contract=fixed, identity=identity, rank=rank, world=world,
+                distributed=dist if distributed else None,
+                device=torch.device('cuda'), log=log)
+            return
         if not primary: return
         begin = time.time(); name = f"ckpt-{state['update']:07d}.pt"
         save(out / name, {"model": model.state_dict(), "optimizer": optimizer.state_dict(), "state": dict(state),
@@ -496,8 +523,9 @@ def main():
                         teach = teach.cuda(non_blocking=True)
                         with torch.no_grad():
                             teacher(x, None, return_logits=False, document_layout=layout)
-                        kl, ce = distill_sums(student_box[0], teacher_box[0], model.tok_embeddings.weight,
-                                              teacher.tok_embeddings.weight, y, teach, a.teacher_chunk,
+                        from spark_cpt.model_contract import output_weight_of
+                        kl, ce = distill_sums(student_box[0], teacher_box[0], output_weight_of(model),
+                                              output_weight_of(teacher), y, teach, a.teacher_chunk,
                                               a.teacher_rows)
                         loss = loss + a.teacher_weight * (kl - ce)
                         kl_sum.add_(kl.detach().double()); taught.add_(teach.sum().double())
@@ -529,6 +557,8 @@ def main():
                      "taught_share": round(taught_total / targets, 4)} if teacher is not None else {}),
                  "peak_memory_gib": round(torch.cuda.max_memory_allocated() / 2**30, 1)})
         if primary and (out / "STOP").exists(): stop.append("STOP file")
+        if a.exact_posttraining and time.time() >= a.posttraining_deadline:
+            stop.append('posttraining deadline')
         halt = torch.tensor(float(bool(stop)), device="cuda")
         if distributed: dist.all_reduce(halt)
         done = state["update"] == last or bool(halt)

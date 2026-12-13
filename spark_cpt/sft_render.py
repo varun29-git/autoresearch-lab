@@ -111,7 +111,7 @@ class Renderer:
                     explicit = explicit_target(message["content"]) or explicit
         return input_lang, explicit or input_lang
 
-    def render(self, messages, lang, tools=None, effort="high", input_lang=None):
+    def render(self, messages, lang, tools=None, effort="high", input_lang=None, *, fast=False):
         """(row, None) or (None, drop reason). ``effort`` applies only if the conversation thinks."""
         if effort not in EFFORTS:
             raise ValueError(f"effort must be one of {EFFORTS}")
@@ -158,7 +158,7 @@ class Renderer:
         spans_chars = []
         try:
             full = self.text(messages, tools, thinking, False, effort)
-            for k in trained:
+            for k in ([] if fast else trained):
                 prefix = self.text(messages[:k], tools, thinking, True, effort)
                 upto = self.text(messages[:k + 1], tools, thinking, False, effort)
                 if not prefix.endswith(opener) or not upto.startswith(prefix) or not full.startswith(upto):
@@ -175,10 +175,30 @@ class Renderer:
             starts.setdefault(start, i)
             ends[end] = i + 1
         spans = []
-        for lo, hi in spans_chars:
-            if lo not in starts or hi not in ends:
-                return None, "span_not_on_token_boundary"
-            spans.append([starts[lo], ends[hi]])
+        if fast:
+            # Raw message/tool strings cannot contain added-token strings
+            # (forged() above). These markers therefore come only from the
+            # unmodified stock template, including every assistant EOS.
+            bot=self.tokenizer.token_to_id('<|Bot|>')
+            think=self.tokenizer.token_to_id('<think>')
+            assistant_turns=[k for k,m in enumerate(messages) if m['role']=='assistant']
+            markers=[i for i,t in enumerate(ids) if t==bot]
+            if bot is None or think is None or len(markers)!=len(assistant_turns):
+                return None,'unsupported_fast_assistant_markers'
+            trained_set=set(trained)
+            for position,k in zip(markers,assistant_turns):
+                expected=think if thinking and messages[k].get('reasoning_content') else self.think_close
+                if position<1 or ids[position-1]!=0 or position+1>=len(ids) or ids[position+1]!=expected:
+                    return None,'fast_assistant_prefix_mismatch'
+                if k in trained_set:
+                    try:end=ids.index(1,position+2)+1
+                    except ValueError:return None,'missing_assistant_eos'
+                    spans.append([position+2,end])
+        else:
+            for lo, hi in spans_chars:
+                if lo not in starts or hi not in ends:
+                    return None, "span_not_on_token_boundary"
+                spans.append([starts[lo], ends[hi]])
         if ids[0] != 0 or ids[-1] != 1:
             return None, "row_not_bos_to_eod"
         think_tokens = answer_tokens = 0

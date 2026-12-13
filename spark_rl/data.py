@@ -11,6 +11,7 @@ through `Decontaminator` and partitioned by `domain` into `train.jsonl` +
 from __future__ import annotations
 
 from collections import defaultdict
+import copy
 import gzip
 import hashlib
 import json
@@ -47,6 +48,15 @@ class SparkPromptRenderer:
         self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
 
     def render_text(self, messages: list[dict], *, tools=None, mode: str = "low") -> str:
+        messages=copy.deepcopy(messages)
+        for message in messages:
+            for call in message.get('tool_calls') or []:
+                function=call.get('function',{})
+                args=function.get('arguments')
+                if isinstance(args,str):args=json.loads(args)
+                if not isinstance(args,dict):
+                    raise ValueError('tool call arguments must be a JSON object')
+                function['arguments']=args
         thinking = mode in ("low", "high")
         extra = {"reasoning_effort": mode} if thinking else {}
         return self.template.render(
