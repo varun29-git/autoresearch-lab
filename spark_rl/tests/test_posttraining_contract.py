@@ -31,6 +31,19 @@ class PosttrainingContract(unittest.TestCase):
         with patch.dict(os.environ,CI1_CHECKPOINT_RESERVE_BYTES='0'),self.assertRaises(ValueError):
             admit_runtime('unused','/',time.time()+60)
 
+    def test_deadline_is_operational_not_part_of_the_run_contract(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);src=root/'src';src.mkdir();(src/'a.py').write_text('x=1\n')
+            receipts=root/'receipts';receipts.mkdir();(receipts/'0.json').write_text('{}')
+            data=root/'admission.json';data.write_text(json.dumps(dict(admitted=True,packed_receipts={'0.json':sha256(receipts/'0.json')})))
+            receipt=root/'runtime.json';receipt.write_text(json.dumps(dict(schema='spark_code_posttraining_runtime_v1',admitted=True,source_root=str(src),files={'a.py':sha256(src/'a.py')},data_admission=dict(path=str(data),sha256=sha256(data)))))
+            with patch.dict(os.environ,CI1_CHECKPOINT_RESERVE_BYTES=str(440*2**30)):
+                first=admit_runtime(receipt,receipts,time.time()+60)
+                second=admit_runtime(receipt,receipts,time.time()+3600)
+                self.assertEqual(first,second)
+                self.assertNotIn('deadline',first)
+                self.assertTrue(first['deadline_checked'])
+
     def test_h100_and_wrong_world_rejected(self):
         fake=SimpleNamespace(version=SimpleNamespace(hip='7'),cuda=SimpleNamespace(get_device_name=lambda _: 'NVIDIA H100',get_device_properties=lambda _:SimpleNamespace(gcnArchName='')))
         with self.assertRaises(ValueError):require_mi300x(fake,0,2)

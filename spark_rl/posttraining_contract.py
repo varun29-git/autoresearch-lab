@@ -62,8 +62,12 @@ def admit_runtime(receipt_path,receipts,deadline):
     current={p.name:sha256(p) for p in Path(receipts).glob('*.json')}
     if not current or current!=data.get('packed_receipts'):
         raise ValueError('packed receipts differ from admitted data')
+    # The wall-clock deadline is an operational control, not run semantics.  It is
+    # validated here but deliberately kept out of the returned contract: the
+    # contract feeds the run identity, and a deadline extension must not make an
+    # otherwise identical checkpoint unresumable.
     return dict(runtime_sha256=sha256(path),data_admission_sha256=sha256(proof),
-                deadline=deadline,rank_rng=True,optimizer_precision='unmodified')
+                deadline_checked=True,rank_rng=True,optimizer_precision='unmodified')
 
 
 def restore_rank_rng(payload,*,rank,world,device):
