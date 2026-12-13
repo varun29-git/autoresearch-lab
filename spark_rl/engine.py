@@ -31,6 +31,7 @@ from spark_rl.checkpoint import (
     prune_checkpoints,
 )
 from spark_rl.data import SparkPromptRenderer
+from spark_rl.code_learning import code_group_signal
 from spark_rl.eval_gate import compare_against_baseline, evaluate_heldout_pools
 from spark_rl.harness import shape_group_rewards, select_jet_cuts, verify_many
 from spark_rl.losses import (
@@ -198,6 +199,11 @@ class SpecialistTrainer:
         self.contract = contract
         if resume and contract is None:
             raise ValueError('resume requires a pinned training contract')
+
+        self.code_client = None
+        if domain == 'code':
+            from spark_rl.remote_verifier import install_from_environment
+            self.code_client = install_from_environment()
 
         self.dist = Dist()
         cuda = torch.cuda.is_available()
@@ -378,6 +384,7 @@ class SpecialistTrainer:
         retire = []
         adv_mode = "popo" if self.spec.use_popo else "grpo"
         correct_n, closed_n, total_n, tok_n = 0, 0, 0, 0
+        code_signal = defaultdict(int)
 
         for k, item in enumerate(items):
             p_ids = pids[k]
@@ -396,6 +403,13 @@ class SpecialistTrainer:
             tok_n += sum(len(r["ids"]) for r in grp_res)
             if all(vr.correct and vr.finished and not vr.looped for vr in grp_vr):
                 retire.append(item["id"])
+
+            if self.domain == 'code':
+                signal = code_group_signal(all_vr)
+                for key, value in signal.items():
+                    code_signal[key] += value
+                if not signal['learning_groups']:
+                    continue
 
             if self.sdpo_coef > 0:
                 for r, vr in zip(grp_res, grp_vr):
@@ -422,6 +436,10 @@ class SpecialistTrainer:
             "closed": closed_n / max(total_n, 1),
             "mean_tokens": tok_n / max(total_n, 1),
         }
+        if self.domain == 'code':
+            keys = sorted(code_signal)
+            totals = self.dist.sum([float(code_signal[k]) for k in keys], self.device)
+            metrics['code_signal'] = {k: int(v) for k, v in zip(keys, totals)}
         return sequences, sdpo_pairs, metrics
 
     def _collect_agentic(self, items: list[dict], step: int) -> tuple[list[dict], list[tuple[dict, list[int], list[int], str]], dict]:
@@ -665,6 +683,7 @@ class SpecialistTrainer:
             "sdpo_kl": round(sdpo_kl, 4),
             "clip_fraction": round(gspo_stats["clip"] / max(gspo_stats["tokens"], 1.0), 4),
             "grad_norm": round(float(grad_norm), 4),
+            **({'code_signal': metrics['code_signal']} if 'code_signal' in metrics else {}),
         }
 
     def save_step(self, name: str) -> Path:
@@ -699,6 +718,7 @@ class SpecialistTrainer:
         t_start = time.time()
         deadline = t_start + self.hours * 3600.0
         history = []
+        consecutive_skips = 0
 
         if self.state["baseline"] is None:
             # Always compare against the pinned released parent, including warm starts.
@@ -729,6 +749,15 @@ class SpecialistTrainer:
                 print(json.dumps(info), flush=True)
             if info.get("done"):
                 break
+            if info.get('skipped'):
+                consecutive_skips += 1
+                if self.domain == 'code' and consecutive_skips >= 4:
+                    self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")
+                    raise RuntimeError('No code outcome-learning signal in four batches; verified bootstrap or teacher repair is required')
+                # A skipped update must not trigger an evaluation/checkpoint
+                # merely because the unchanged update counter is divisible.
+                continue
+            consecutive_skips = 0
             if self.state["step"] % self.eval_every == 0:
                 self.sampler.load_from(self.model)
                 with rollout_attention():
@@ -809,7 +838,11 @@ def train_specialist(**kwargs) -> dict:
     if not kwargs.get('resume') and any(Path(kwargs['output_dir']).glob('ckpt-*.pt')):
         raise ValueError('new runs require an empty output directory; use resume only with an identical contract')
     trainer = SpecialistTrainer(train_items=train_items, heldout_items=heldout_items, **kwargs)
-    return trainer.run()
+    try:
+        return trainer.run()
+    finally:
+        if trainer.code_client is not None:
+            trainer.code_client.http.close()
 
 
 def run_mopd_consolidation(

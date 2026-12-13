@@ -1,5 +1,21 @@
 # Spark post-training implementation
 
+Code specialist construction now requires the existing remote gVisor sandbox
+through `CI1_CODE_SANDBOX_ENDPOINT`, `CI1_CODE_SANDBOX_TOKEN_FILE` (train role),
+and `CI1_CODE_SANDBOX_CA_FILE`. It installs the specialist harness adapter;
+patching `spark_cpt.rl_code.run_program` alone does not redirect this harness.
+Expected outputs stay outside candidate containers. Sandbox health and native
+positive/negative/adversarial qualification remain campaign admission steps.
+Unavailable or inconsistent execution verdicts raise instead of becoming
+negative model rewards. The legacy local helper is offline compatibility code,
+not an admitted execution boundary.
+
+Code RL excludes groups with no closed correct answer and groups that are all
+correct. Penalty differences among entirely incorrect programs are not evidence
+of outcome learning. Global `code_signal` counters distinguish these groups
+from mixed correct/incorrect learning groups. All-wrong problems need verified
+bootstrap or teacher repair; these counters do not implement that data pipeline.
+
 This package is separate from the production pretraining architecture in
 `production/README.md`. Its shared output projection preserves tied models and
 supports an explicitly untied Spark checkpoint. It does not select a new dense

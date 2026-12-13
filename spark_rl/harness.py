@@ -20,6 +20,7 @@ PYTHON = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else sys.execut
 _MEMORY_BYTES = 2 * (1 << 30)
 _TEST_SECONDS = 4
 _PROGRAM_SECONDS = 25
+_REMOTE_CODE_RUNNER = None
 
 _SANDBOX_HARNESS = r'''
 import io, json, math, signal, subprocess, sys, traceback
@@ -138,13 +139,22 @@ class VerifyResult:
 
 
 def run_code_with_feedback(text: str, gold: dict, *, python: str = PYTHON) -> tuple[int, int, str]:
-    """Run candidate Python solution in isolated subprocess and capture diagnostic error."""
+    """Use the explicitly installed remote verifier for admitted code campaigns.
+
+    The legacy subprocess below is retained for offline compatibility only. It
+    is not a security boundary: code specialist construction requires the
+    remote verifier before allocating a model or generating any candidate.
+    """
     source = extract_code(text)
     tests = gold.get("tests") or []
     if not source or not source.strip():
         return 0, len(tests), "No valid Python code block found after </think>."
     if not tests:
         return 0, 0, "No test cases attached to problem."
+    if _REMOTE_CODE_RUNNER is not None:
+        if python != PYTHON:
+            raise ValueError('host Python overrides are invalid for the remote sandbox')
+        return _REMOTE_CODE_RUNNER(source, gold)
     with tempfile.TemporaryDirectory(prefix="sparkrl-code-") as tmp:
         Path(tmp, "program.py").write_text(source, encoding="utf-8")
         Path(tmp, "spec.json").write_text(
