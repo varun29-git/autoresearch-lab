@@ -905,6 +905,11 @@ def run_mopd_consolidation(
             unique[row['id']]=row
         pools[domain]=list(unique.values())
         assert_training_data(pools[domain],heldout[domain],domain)
+    if 'code' in pools:
+        # MOPD uses the same trusted verifier as specialist RL. Never fall back
+        # to executing sampled programs inside the trainer.
+        from spark_rl.remote_verifier import install_from_environment
+        install_from_environment()
     first=sorted(pools)[0]
     contract=training_contract(init_p,root/first/'train.jsonl',root/first/'heldout.jsonl')
     contract['datasets']={d:{s:file_sha256(root/d/(s+'.jsonl')) for s in ('train','heldout')} for d in pools}
@@ -1003,6 +1008,22 @@ def run_mopd_consolidation(
         rank_zero_io(dist,lambda:atomic_save(best_path,dict(
             model={k:v.detach().cpu() for k,v in sampler_shell.state_dict().items()},
             contract=contract,kind='released_parent_fallback')))
+        # A code-specialized warm start may already outperform the parent.
+        # Preserve it only when it passes the same promotion gate, and require
+        # consolidation to retain its domain gains as well as the parent.
+        sampler.load_from(student)
+        with rollout_attention():
+            initial_rep = evaluate_heldout_pools(
+                heldout,render_prompt_fn=renderer.render_ids,sampler=sampler,tokenizer=renderer.tokenizer,dist=dist,
+                records_path=out/'evaluations'/'initial',checkpoint={'sha256':contract.get('warm_start_sha256') or parent_sha})
+        state['initial_report']=initial_rep
+        initial_gate=compare_against_baseline(base_rep,initial_rep)
+        if initial_gate['passed']:
+            best_comp=initial_rep['_composite']
+            state.update(best_composite=best_comp,promotion=initial_gate)
+            rank_zero_io(dist,lambda:atomic_save(best_path,dict(
+                model={k:v.detach().cpu() for k,v in student.state_dict().items()},
+                contract=contract,promotion=initial_gate,step=0)))
         save_latest(state)
 
     signal.signal(signal.SIGTERM,_handle_signal)
@@ -1023,9 +1044,11 @@ def run_mopd_consolidation(
                     records_path=out/'evaluations'/f'step-{step+1}',checkpoint={'step':step+1}
                 )
             gate = compare_against_baseline(base_rep, rep)
+            warm_start_gate = compare_against_baseline(state.get('initial_report',base_rep),rep,purpose='regression')
             if dist.rank == 0:
-                print(json.dumps({"mopd_eval": step + 1, "report": rep, "gate": gate}), flush=True)
-            if rep["_composite"] > best_comp and gate['passed']:
+                print(json.dumps({"mopd_eval": step + 1, "report": rep, "gate": gate,
+                                  'warm_start_gate':warm_start_gate}), flush=True)
+            if rep["_composite"] > best_comp and gate['passed'] and warm_start_gate['passed']:
                 best_comp = rep["_composite"]
                 state.update(best_composite=best_comp,promotion=gate)
                 rank_zero_io(dist,lambda:atomic_save(best_path,dict(
@@ -1071,6 +1094,9 @@ def run_eval_gate(
         if d.is_dir() and hp.is_file():
             heldout[d.name] = load_jsonl(hp)
     if not heldout or any(not rows for rows in heldout.values()):raise ValueError('nonempty evaluation domains required')
+    if 'code' in heldout:
+        from spark_rl.remote_verifier import install_from_environment
+        install_from_environment()
     length=16384
     for domain,rows in heldout.items():
         for row in rows:

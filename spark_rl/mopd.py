@@ -24,6 +24,16 @@ from spark_rl.sampler import rollout_attention
 from spark_rl.specialists import mopd_sampling_weights
 
 
+def response_budget(prompt_ids, requested, pack_length):
+    """Fit a sampled response without modifying its prompt or sampled tokens."""
+    if not prompt_ids or type(requested) is not int or requested < 1:
+        raise ValueError('nonempty prompt and positive integer response budget required')
+    room = pack_length + 1 - len(prompt_ids)
+    if room < 1:
+        raise ValueError('MOPD prompt leaves no response capacity; quarantine the input')
+    return min(requested, room)
+
+
 def load_teacher_models(
     teacher_ckpts: dict[str, str | Path],
     *,
@@ -72,6 +82,10 @@ def pack_distill_sequences(sequences: list[dict], pack_length: int, *, pad_id: i
     """First-fit-decreasing packer keeping `(inputs, targets, positions, segments, mask, domain)`."""
     if not sequences:
         return []
+    if len({s['domain'] for s in sequences}) != 1:
+        raise ValueError('one MOPD pack may only contain a single teacher domain')
+    if any(not 1 <= s['start'] < len(s['ids']) for s in sequences):
+        raise ValueError('MOPD response masks must start after a prompt and contain targets')
     order = sorted(range(len(sequences)), key=lambda i: -len(sequences[i]["ids"]))
     bins, room = [], []
     for i in order:
@@ -147,6 +161,11 @@ class MopdConsolidator:
         self.teacher_models = teacher_models or {}
         self.teacher_bank = teacher_bank or {}
         self.teacher_shell = teacher_shell
+        from spark_cpt.model_contract import assert_independent_models
+        for teacher in list(self.teacher_models.values()) + ([teacher_shell] if teacher_shell is not None else []):
+            assert_independent_models(student=student, reference=teacher)
+            if any(p.requires_grad for p in teacher.parameters()):
+                raise ValueError('MOPD teachers must be frozen')
         self.sampler = sampler
         self.tok = tokenizer
         self.opt = optimizer
@@ -212,6 +231,7 @@ class MopdConsolidator:
 
         def _gen(prompt_ids, cap):
             nonlocal step
+            cap = response_budget(prompt_ids, cap, self.pack_length)
             with rollout_attention():
                 out = self.sampler.generate(
                     [prompt_ids],
@@ -222,13 +242,12 @@ class MopdConsolidator:
                 )
             return out[0]
 
-        def _render(msgs, tools):
-            return self.render_prompt(msgs, tools=tools, mode="low")
-
         def _decode(ids):
             return self.tok.decode(ids, skip_special_tokens=False)
 
         for item in items:
+            def _render(msgs, tools):
+                return self.render_prompt(msgs, tools=tools, mode=item.get('mode', 'low'))
             for _ in range(group):
                 ep = run_agent_episode(
                     item,
@@ -269,7 +288,8 @@ class MopdConsolidator:
                 it.get("prompt_ids") or self.render_prompt(it["messages"], tools=it.get("tools"), mode=it.get("mode", "low"))
                 for it in items
             ]
-            caps = [int(it["cap"]) for it in items]
+            caps = [response_budget(p, int(it['cap']), self.pack_length)
+                    for it, p in zip(items, prompt_ids_list)]
             self.sampler.load_from(self.student)
             with rollout_attention():
                 results = self.sampler.generate(
@@ -291,15 +311,19 @@ class MopdConsolidator:
                     continue
                 full = p_ids + r["ids"]
                 if len(full) - 1 > self.pack_length:
-                    full = full[:self.pack_length + 1]
+                    raise RuntimeError('sampler exceeded the admitted MOPD response budget')
                 seqs.append({"ids": full, "start": len(p_ids), "domain": domain})
 
         packed = pack_distill_sequences(seqs, self.pack_length)
+        population = len(items) * group
+        accuracy_counts = self.dist.sum([acc * population, population], self.device)
+        acc = accuracy_counts[0] / max(accuracy_counts[1], 1.)
         total_tok = float(self.dist.sum([float(sum(r["mask"].sum() for r in packed))], self.device)[0])
         if total_tok == 0:
             raise RuntimeError('consolidation produced no trained response tokens')
 
         teacher = self._teacher_for(domain)
+        teacher_versions = tuple(p._version for p in teacher.parameters())
         for pg in self.opt.param_groups:
             pg["lr"] = pg["base_lr"] * lr
         self.student.zero_grad(set_to_none=False)
@@ -340,8 +364,11 @@ class MopdConsolidator:
             stats["tokens"] += nt
             stats["kl"] += float(s["kl"]) * nt
             stats["oprd"] += float(s["oprd"]) * nt
+            stats['above_kl_threshold'] += float(s.get('above_kl_threshold', 0.)) * nt
             del s_hidden, t_hidden, loss
 
+        if tuple(p._version for p in teacher.parameters()) != teacher_versions:
+            raise RuntimeError('immutable MOPD teacher was modified')
         self.dist.grads(self.trained_params)
         grad_norm = torch.nn.utils.clip_grad_norm_(self.trained_params, self.grad_clip or float("inf"), foreach=True)
         if not torch.isfinite(grad_norm):
@@ -352,7 +379,7 @@ class MopdConsolidator:
         if hasattr(self.student, "clear_fp8_weight_cache"):
             self.student.clear_fp8_weight_cache()
 
-        agg = self.dist.sum([stats["tokens"], stats["kl"], stats["oprd"]], self.device)
+        agg = self.dist.sum([stats["tokens"], stats["kl"], stats["oprd"], stats['above_kl_threshold']], self.device)
         self.domain_tokens[domain]=self.domain_tokens.get(domain,0)+int(agg[0])
         toks = max(agg[0], 1.0)
         return {
@@ -361,6 +388,7 @@ class MopdConsolidator:
             "tokens": int(agg[0]),
             "kl": round(agg[1] / toks, 4),
             "oprd": round(agg[2] / toks, 4),
+            'above_kl_threshold': round(agg[3] / toks, 4),
             "rollout_acc": round(acc, 4),
             "grad_norm": round(float(grad_norm), 4),
             "rollout_sec": round(roll_sec, 2),

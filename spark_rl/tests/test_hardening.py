@@ -228,6 +228,7 @@ class RecoveryTests(unittest.TestCase):
             model.requires_grad_(not kwargs['frozen_copy'])
             return model,[],{}
         with tempfile.TemporaryDirectory() as tmp, \
+             patch('spark_rl.remote_verifier.install_from_environment',return_value=object()), \
              patch('spark_rl.engine.build_spark_model',side_effect=build), \
              patch('spark_rl.engine.SparkPromptRenderer',return_value=renderer), \
              patch('spark_rl.engine.build_spark_sampler',side_effect=lambda m,**k:SimpleNamespace(model=m)), \
