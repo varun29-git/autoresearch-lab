@@ -294,6 +294,11 @@ class SpecialistTrainer:
             idx = ((cur + off) * self.dist.world + self.dist.rank) % len(active)
             chosen.append(active[idx])
         self.state["cursor"] = cur + self.prompts_per_rank
+        if self.domain=='code':
+            from spark_rl.code_curriculum import draw
+            batch=draw(active,self.state.get('code_curriculum',{}),
+                count=self.prompts_per_rank*self.dist.world,seed=self.seed,cursor=cur)
+            return batch[self.dist.rank::self.dist.world]
         return chosen
 
     def _compute_logprobs_over_rows(self, rows: list[dict], *, use_ref: bool = False) -> None:
@@ -385,6 +390,7 @@ class SpecialistTrainer:
         adv_mode = "popo" if self.spec.use_popo else "grpo"
         correct_n, closed_n, total_n, tok_n = 0, 0, 0, 0
         code_signal = defaultdict(int)
+        code_observations, repair_requests = [], []
 
         for k, item in enumerate(items):
             p_ids = pids[k]
@@ -405,10 +411,16 @@ class SpecialistTrainer:
                 retire.append(item["id"])
 
             if self.domain == 'code':
+                from spark_rl.code_curriculum import repair_request
+                code_observations.append(dict(id=item['id'],correct=sum(int(v.correct) for v in grp_vr),total=len(grp_vr)))
                 signal = code_group_signal(all_vr)
                 for key, value in signal.items():
                     code_signal[key] += value
                 if not signal['learning_groups']:
+                    if signal['all_wrong_groups']:
+                        request=repair_request(item,texts[k*self.group],grp_vr[0].feedback,
+                            step=step,finished=grp_res[0]['finished'])
+                        if request is not None:repair_requests.append(request)
                     continue
 
             if self.sdpo_coef > 0:
@@ -440,6 +452,8 @@ class SpecialistTrainer:
             keys = sorted(code_signal)
             totals = self.dist.sum([float(code_signal[k]) for k in keys], self.device)
             metrics['code_signal'] = {k: int(v) for k, v in zip(keys, totals)}
+            metrics['code_observations']=code_observations
+            metrics['repair_requests']=repair_requests
         return sequences, sdpo_pairs, metrics
 
     def _collect_agentic(self, items: list[dict], step: int) -> tuple[list[dict], list[tuple[dict, list[int], list[int], str]], dict]:
@@ -593,6 +607,28 @@ class SpecialistTrainer:
             sequences, sdpo_pairs, metrics = self._collect_agentic(items, step_idx)
         else:
             sequences, sdpo_pairs, metrics = self._collect_single_turn(items, step_idx)
+            population=len(items)*self.group
+            outcomes=self.dist.sum([metrics['accuracy']*population,metrics['closed']*population,population],self.device)
+            metrics['accuracy']=outcomes[0]/max(outcomes[2],1.)
+            metrics['closed']=outcomes[1]/max(outcomes[2],1.)
+
+        if self.domain=='code':
+            from spark_rl.code_curriculum import observe
+            observations=[x for batch in self.dist.gather_objects(metrics.pop('code_observations',[])) for x in batch]
+            observe(self.state.setdefault('code_curriculum',{}),observations)
+            requests=metrics.pop('repair_requests',[])
+            seen=self.state.setdefault('repair_requested',{})
+            allowed={it['id'] for it in self.train_items}
+            written=[]
+            with (self.output/f'repair-requests-rank-{self.dist.rank}.jsonl').open('a') as stream:
+                for request in requests:
+                    key=request['item']['id']
+                    if key not in allowed:raise RuntimeError('non-training task entered the repair queue')
+                    if seen.get(key,0)>=2:continue
+                    stream.write(json.dumps(request,ensure_ascii=False)+'\n');written.append(key)
+                stream.flush();os.fsync(stream.fileno())
+            for batch in self.dist.gather_objects(written):
+                for key in batch:seen[key]=seen.get(key,0)+1
 
         if tuple(p._version for p in self.ref_model.parameters()) != self._reference_versions:
             raise RuntimeError('immutable reference model was modified')
@@ -673,15 +709,16 @@ class SpecialistTrainer:
         for ids in self.dist.gather_objects(metrics["retire"]):
             self.state["retired"].extend(ids)
         self.state["step"] = step_idx + 1
+        global_stats=self.dist.sum([gspo_stats['tokens'],gspo_stats['clip'],sdpo_toks],self.device)
         return {
             "step": step_idx + 1,
             "domain": self.domain,
             "accuracy": round(metrics["accuracy"], 4),
             "closed": round(metrics["closed"], 4),
-            "tokens": int(gspo_stats["tokens"]),
-            "sdpo_tokens": sdpo_toks,
+            "tokens": int(global_stats[0]),
+            "sdpo_tokens": int(global_stats[2]),
             "sdpo_kl": round(sdpo_kl, 4),
-            "clip_fraction": round(gspo_stats["clip"] / max(gspo_stats["tokens"], 1.0), 4),
+            "clip_fraction": round(global_stats[1] / max(global_stats[0], 1.0), 4),
             "grad_norm": round(float(grad_norm), 4),
             **({'code_signal': metrics['code_signal']} if 'code_signal' in metrics else {}),
         }
