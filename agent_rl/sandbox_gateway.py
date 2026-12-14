@@ -91,6 +91,7 @@ def create_app(registry, tokens, *, code_runner=None, max_sessions=128, ttl=1800
                     task_registry_digest=registry_digest, tracks=['customer_service'],
                     thinking_modes=['off', 'low', 'high'], code_check=code_runner is not None,
                     idempotent_reset=True,
+                    code_verifier_sha256=hashlib.sha256(Path(__file__).with_name('sandbox_code.py').read_bytes()).hexdigest() if code_runner else None,
                     freeform_customer_language_qualified=False,
                     execution_profile='networkless_gvisor' if code_runner else None)
 

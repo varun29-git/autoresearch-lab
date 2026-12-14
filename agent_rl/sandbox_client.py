@@ -73,10 +73,17 @@ class SandboxClient:
         return self.request('DELETE', f'/v1/episodes/{episode_id}',retry_safe=True)
 
     def check_code(self, source, gold):
-        result = self.request('POST', '/v1/code/check', dict(source=source, gold=gold),retry_safe=True)
-        if not result.get('score_valid'):
-            raise SandboxUnavailable('code outcome unavailable: ' + str(result.get('error')))
-        return result
+        # Code checks have no persistent environment mutation. Retry the same
+        # program/tests on transient runtime failures, never alter its reward.
+        for attempt in range(3):
+            try:
+                result = self.request('POST', '/v1/code/check', dict(source=source, gold=gold),retry_safe=True)
+                if not result.get('score_valid'):
+                    raise SandboxUnavailable('code outcome unavailable: ' + str(result.get('error')))
+                return result
+            except SandboxUnavailable:
+                if attempt==2:raise
+                time.sleep(2**attempt)
 
     def steps(self, actions, workers=32):
         """Run independent episode actions concurrently, preserving input order."""

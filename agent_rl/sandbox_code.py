@@ -23,6 +23,13 @@ import uuid
 INTEGER = re.compile(r"[+-]?\d+\Z")
 
 
+def started_program(state):
+    """Only trusted Docker state distinguishes runtime faults from user exits."""
+    return (isinstance(state,dict) and isinstance(state.get('StartedAt'),str)
+            and not state['StartedAt'].startswith('0001-') and bool(state['StartedAt'])
+            and (not state.get('Error') or state.get('OOMKilled') is True))
+
+
 def same_text(actual, expected, checker):
     """Exact integers even under an explicitly requested float comparator."""
     if checker not in ("exact", "tokens", "tokens_casefold", "float_1e-6"):
@@ -113,7 +120,7 @@ class CodeRunner:
                     wrapper.chmod(0o644)
                     mounts += ['--mount', f'type=bind,src={wrapper},dst=/call.py,readonly']
                     entry, data = '/call.py', json.dumps(test['args'], allow_nan=False)
-                command = [self.docker, 'run', '--rm', '-i', '--name', name,
+                command = [self.docker, 'run', '-i', '--name', name,
                            '--runtime=runsc', '--network=none', '--read-only',
                            '--cap-drop=ALL', '--security-opt=no-new-privileges',
                            '--user=65532:65532', '--cpus=1', '--memory=4g', '--memory-swap=4g',
@@ -132,8 +139,14 @@ class CodeRunner:
                     stdout.seek(0); output = stdout.read((1 << 20) + 1)
                     stderr.seek(0); error = stderr.read(1024).decode(errors='replace')
                 if result.returncode:
-                    # Docker/runtime faults must not become negative training labels.
-                    infrastructure = result.returncode in (125, 126, 127) or 'OCI runtime' in error
+                    # Candidate stderr and exit statuses are untrusted. A
+                    # program can deliberately print OCI errors or exit 125.
+                    try:
+                        inspected=subprocess.run([self.docker,'inspect','--format','{{json .State}}',name],
+                            capture_output=True,text=True,timeout=5)
+                        state=json.loads(inspected.stdout) if inspected.returncode==0 else None
+                    except (ValueError,subprocess.TimeoutExpired):state=None
+                    infrastructure = not started_program(state)
                     return False, 'infrastructure_failure' if infrastructure else 'program_exit'
                 if len(output) >= 1 << 20:
                     return False, 'output_limit'

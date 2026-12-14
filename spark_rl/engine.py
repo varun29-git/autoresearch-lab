@@ -245,6 +245,7 @@ class SpecialistTrainer:
         if weights_path and not Path(weights_path).is_file():
             raise FileNotFoundError(weights_path)
         load_src = ckpts[-1] if (resume and ckpts) else (Path(weights_path) if weights_path else None)
+        self.fresh_parent=load_src is None
         if load_src is not None and load_src.is_file():
             payload = torch.load(load_src, map_location="cpu", mmap=True, weights_only=False)
             state_dict = payload["model"] if isinstance(payload, dict) and "model" in payload else payload
@@ -385,7 +386,8 @@ class SpecialistTrainer:
         flat_items = [it for it in items for _ in range(self.group)] + [items[i // self.group] for i in sorted(variants)]
         flat_texts = texts + [variants[i][1] for i in sorted(variants)]
         flat_fin = [bool(r["finished"]) for r in results] + [bool(variants[i][0]["finished"]) for i in sorted(variants)]
-        v_res = verify_many(flat_items, flat_texts, flat_fin)
+        from spark_rl.remote_verifier import collectively_verify
+        v_res = collectively_verify(self.dist,lambda:verify_many(flat_items, flat_texts, flat_fin))
 
         extra_by_k = defaultdict(list)
         for (i, _), vr in zip(sorted(variants.items()), v_res[len(texts):]):
@@ -756,6 +758,15 @@ class SpecialistTrainer:
         rank_zero_io(self.dist,write)
         return path
 
+    def evaluate(self, *args, **kwargs):
+        from spark_rl.remote_verifier import ScoringUnavailable
+        try:return evaluate_heldout_pools(*args, **kwargs)
+        except ScoringUnavailable:
+            # Evaluation happens after optimizer updates too. Preserve those
+            # updates before the supervisor performs a bounded healthy resume.
+            self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")
+            raise
+
     def run(self) -> dict:
         signal.signal(signal.SIGTERM, _handle_signal)
         signal.signal(signal.SIGINT, _handle_signal)
@@ -768,17 +779,21 @@ class SpecialistTrainer:
             # Always compare against the pinned released parent, including warm starts.
             self.sampler.load_from(self.ref_model)
             with rollout_attention():
-                base_rep = evaluate_heldout_pools(
+                base_rep = self.evaluate(
                     {self.domain: self.heldout_items}, render_prompt_fn=self.renderer.render_ids,
                     sampler=self.sampler, tokenizer=self.tok, dist=self.dist,
                     records_path=self.output/'evaluations'/'parent',checkpoint=self.contract)
             self.state["baseline"] = base_rep
             self.sampler.load_from(self.model)
-            with rollout_attention():
-                initial = evaluate_heldout_pools(
-                    {self.domain: self.heldout_items}, render_prompt_fn=self.renderer.render_ids,
-                    sampler=self.sampler, tokenizer=self.tok, dist=self.dist,
-                    records_path=self.output/'evaluations'/'initial',checkpoint=self.contract)
+            parent_state=self.ref_model.state_dict()
+            exact_parent=self.fresh_parent and all(torch.equal(v.to(dtype=parent_state[k].dtype),parent_state[k]) for k,v in self.model.state_dict().items())
+            if exact_parent:initial=base_rep
+            else:
+                with rollout_attention():
+                    initial = self.evaluate(
+                        {self.domain: self.heldout_items}, render_prompt_fn=self.renderer.render_ids,
+                        sampler=self.sampler, tokenizer=self.tok, dist=self.dist,
+                        records_path=self.output/'evaluations'/'initial',checkpoint=self.contract)
             self.state["best"] = {"step": self.state["step"], "composite": initial["_composite"]}
             self.state['promotion'] = compare_against_baseline(base_rep,initial)
             self.save_step("ckpt-best.pt")
@@ -787,7 +802,16 @@ class SpecialistTrainer:
         while self.state["step"] < self.max_steps:
             if _should_stop(self.dist,deadline,self.output):
                 break
-            info = self.step(self.state["step"])
+            from spark_rl.remote_verifier import ScoringUnavailable
+            cursor_before=self.state['cursor']
+            try:info = self.step(self.state["step"])
+            except ScoringUnavailable as error:
+                self.state['cursor']=cursor_before
+                self.state['scoring_pauses']=self.state.get('scoring_pauses',0)+1
+                self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")
+                if self.dist.rank==0:print(json.dumps(dict(event='scoring_pause',step=self.state['step'],error=str(error),reward_applied=False)),flush=True)
+                if self.state['scoring_pauses']>=6:raise
+                time.sleep(30);continue
             history.append(info)
             if self.dist.rank == 0:
                 print(json.dumps(info), flush=True)
@@ -805,7 +829,7 @@ class SpecialistTrainer:
             if self.state["step"] % self.eval_every == 0:
                 self.sampler.load_from(self.model)
                 with rollout_attention():
-                    rep = evaluate_heldout_pools(
+                    rep = self.evaluate(
                         {self.domain: self.heldout_items},
                         render_prompt_fn=self.renderer.render_ids,
                         sampler=self.sampler,
@@ -873,6 +897,7 @@ def train_specialist(**kwargs) -> dict:
     effective.apply_defaults()
     recipe={k:v for k,v in effective.arguments.items() if k not in (
         'self','contract','train_items','heldout_items','init_dir','output_dir','weights_path','resume','hours','max_steps','deadline')}
+    recipe['external_code_verifier_sha256']=os.environ.get('CI1_CODE_VERIFIER_SHA256') if kwargs['domain']=='code' else None
     kwargs['contract'] = bind_recipe(training_contract(kwargs['init_dir'],train_path,heldout_path),
         dict(recipe,dataset_receipt_sha256=receipt_sha),kwargs.get('weights_path'))
     if kwargs.get('resume'):

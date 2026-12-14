@@ -315,7 +315,8 @@ class MopdConsolidator:
             texts = [self.tok.decode(r["ids"][:-1] if r["finished"] else r["ids"], skip_special_tokens=False) for r in results]
             expanded = [it for it in items for _ in range(group)]
             expanded_pids = [p for p in prompt_ids_list for _ in range(group)]
-            v_results = verify_many(expanded, texts, [bool(r["finished"]) for r in results])
+            from spark_rl.remote_verifier import collectively_verify
+            v_results = collectively_verify(self.dist,lambda:verify_many(expanded, texts, [bool(r["finished"]) for r in results]))
             acc = sum(1 for v in v_results if v.correct) / max(len(v_results), 1)
             seqs = []
             for p_ids, r in zip(expanded_pids, results):

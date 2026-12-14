@@ -8,11 +8,31 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 
 class InvalidCodeVerdict(RuntimeError):
     pass
+
+
+class ScoringUnavailable(RuntimeError):
+    pass
+
+
+def collectively_verify(dist, operation, *, attempts=1):
+    """All ranks retry or fail together; unavailable scores never become rewards."""
+    from agent_rl.sandbox_client import SandboxUnavailable
+    if not 1 <= attempts <= 3:raise ValueError('invalid scoring retry bound')
+    for attempt in range(attempts):
+        result=None;error=None
+        try:result=operation()
+        except (SandboxUnavailable,InvalidCodeVerdict) as exc:error=type(exc).__name__+': '+str(exc)
+        failures=dist.gather_objects(error)
+        if not any(failures):return result
+        if attempt+1==attempts:raise ScoringUnavailable(next(x for x in failures if x))
+        if dist.rank==0:print(json.dumps(dict(event='evaluation_scoring_retry',attempt=attempt+1,reward_applied=False)),flush=True)
+        time.sleep(30)
 
 
 def validate_verdict(result, total):
@@ -34,8 +54,12 @@ def validate_verdict(result, total):
 
 def install_client(client):
     from spark_rl import harness
-    if client.capabilities().get('code_check') is not True:
+    capabilities=client.capabilities()
+    if capabilities.get('code_check') is not True:
         raise InvalidCodeVerdict('remote code runtime is not admitted')
+    expected=os.environ.get('CI1_CODE_VERIFIER_SHA256')
+    if expected and capabilities.get('code_verifier_sha256')!=expected:
+        raise InvalidCodeVerdict('deployed code verifier changed')
 
     def check(source, gold):
         return validate_verdict(client.check_code(source, gold), len(gold['tests']))

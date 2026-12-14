@@ -50,16 +50,18 @@ def evaluate_heldout_pools(
                     tokens=ep.total_generated_tokens,cap_hit=not closed,response=text)
             continue
 
-        for lo in range(0, len(items), chunk_size):
+        rounds_length=(len(heldout[domain])+dist.world-1)//dist.world
+        for lo in range(0, rounds_length, chunk_size):
             chunk = items[lo:lo + chunk_size]
             pids = [
                 it.get("prompt_ids") or render_prompt_fn(it["messages"], tools=it.get("tools"), mode=it.get("mode", "low"))
                 for it in chunk
             ]
             caps = [int(it["cap"]) for it in chunk]
-            res = sampler.generate(pids, caps, group=1, temperature=0.0, seed=42)
+            res = sampler.generate(pids, caps, group=1, temperature=0.0, seed=42) if chunk else []
             texts = [tokenizer.decode(r["ids"][:-1] if r["finished"] else r["ids"], skip_special_tokens=False) for r in res]
-            v_res = verify_many(chunk, texts, [bool(r["finished"]) for r in res])
+            from spark_rl.remote_verifier import collectively_verify
+            v_res = collectively_verify(dist,lambda:verify_many(chunk, texts, [bool(r["finished"]) for r in res]),attempts=3)
             for it, r, txt, vr in zip(chunk, res, texts, v_res):
                 closed=bool(r['finished'] and (it.get('mode','low')=='off' or '</think>' in txt))
                 ok = float(vr.score) * float(vr.lang_ok) * float(closed)
