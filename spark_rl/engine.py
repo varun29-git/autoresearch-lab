@@ -159,6 +159,7 @@ class SpecialistTrainer:
         heldout_items: list[dict],
         output_dir: str | Path,
         hours: float = 16.0,
+        deadline: float | None = None,
         max_steps: int = 500,
         prompts_per_rank: int = 16,
         group_size: int | None = None,
@@ -166,6 +167,7 @@ class SpecialistTrainer:
         pack_length: int = 16384,
         microbatch: int = 2,
         eval_every: int = 20,
+        checkpoint_every: int = 20,
         keep_last: int = 3,
         precision: str = "fp8",
         portable: bool = False,
@@ -183,6 +185,11 @@ class SpecialistTrainer:
         self.output = Path(output_dir)
         self.output.mkdir(parents=True, exist_ok=True)
         self.hours = hours
+        if deadline is not None and (not math.isfinite(deadline) or deadline<=time.time()):
+            raise ValueError('future finite campaign deadline required')
+        self.absolute_deadline=deadline
+        if checkpoint_every<1:raise ValueError('checkpoint interval must be positive')
+        self.checkpoint_every=checkpoint_every
         self.max_steps = max_steps
         self.prompts_per_rank = prompts_per_rank
         self.group = group_size or self.spec.group_size
@@ -753,7 +760,7 @@ class SpecialistTrainer:
         signal.signal(signal.SIGTERM, _handle_signal)
         signal.signal(signal.SIGINT, _handle_signal)
         t_start = time.time()
-        deadline = t_start + self.hours * 3600.0
+        deadline = min(t_start + self.hours * 3600.0,self.absolute_deadline or float('inf'))
         history = []
         consecutive_skips = 0
 
@@ -831,6 +838,8 @@ class SpecialistTrainer:
                 else:
                     self.state['strikes']=0
                 self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")
+            elif self.state['step']%self.checkpoint_every==0:
+                self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")
 
         # Persist the final cursor/optimizer/RNG even on a requested stop between evaluations.
         self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")
@@ -863,7 +872,7 @@ def train_specialist(**kwargs) -> dict:
         heldout_items=heldout_items,**kwargs)
     effective.apply_defaults()
     recipe={k:v for k,v in effective.arguments.items() if k not in (
-        'self','contract','train_items','heldout_items','init_dir','output_dir','weights_path','resume','hours','max_steps')}
+        'self','contract','train_items','heldout_items','init_dir','output_dir','weights_path','resume','hours','max_steps','deadline')}
     kwargs['contract'] = bind_recipe(training_contract(kwargs['init_dir'],train_path,heldout_path),
         dict(recipe,dataset_receipt_sha256=receipt_sha),kwargs.get('weights_path'))
     if kwargs.get('resume'):
@@ -891,6 +900,7 @@ def run_mopd_consolidation(
     output_dir: str | Path,
     export_dir: str | Path,
     hours: float = 36.0,
+    deadline: float | None = None,
     max_steps: int = 400,
     prompts_per_rank: int = 8,
     group_size: int = 2,
@@ -902,6 +912,8 @@ def run_mopd_consolidation(
     top_k: int = 0,
     resident_teachers: bool = True,
     parent_anchor_domains: tuple[str, ...] = (),
+    retention_eval_root: str | Path | None = None,
+    development_selection: bool = False,
     eval_every: int = 25,
     precision: str = "fp8",
     portable: bool = False,
@@ -910,6 +922,8 @@ def run_mopd_consolidation(
     """Consolidate all resident specialist RL teachers into one unified Spark release model."""
     # CPU-only preflight happens before allocating student/teacher GPU models.
     init_p,out,root=Path(init_dir),Path(output_dir),Path(data_root)
+    if deadline is not None and (not math.isfinite(deadline) or deadline<=time.time()):
+        raise ValueError('future finite consolidation deadline required')
     if not teacher_ckpts:raise ValueError('no specialist teachers supplied')
     buckets={'agentic' if d in ('tool_calling','agentic_harness','long_context') else d for d in teacher_ckpts}
     if buckets!={'math','code','science','agentic','indic_if'}:
@@ -933,7 +947,8 @@ def run_mopd_consolidation(
         raise ValueError('specialist qualification is not against the selected released parent')
     pools,heldout={},{}
     for domain in teacher_ckpts:
-        assert_dataset_receipt(root/domain/'train.jsonl',root/domain/'heldout.jsonl',domain)
+        assert_dataset_receipt(root/domain/'train.jsonl',root/domain/'heldout.jsonl',domain,
+            purpose='retention' if domain in anchors else 'learning')
         pools[domain]=load_jsonl(root/domain/'train.jsonl')
         heldout[domain]=load_jsonl(root/domain/'heldout.jsonl')
         receipt=teacher_admissions[domain]
@@ -951,6 +966,18 @@ def run_mopd_consolidation(
             unique[row['id']]=row
         pools[domain]=list(unique.values())
         assert_training_data(pools[domain],heldout[domain],domain)
+    retention_files={}
+    if retention_eval_root:
+        from spark_rl.data_admission import prompt_fingerprint
+        training_prompts={prompt_fingerprint(r) for rows in pools.values() for r in rows}
+        training_families={str(r.get('family') or r['id']) for rows in pools.values() for r in rows}
+        for p in sorted(Path(retention_eval_root).glob('*/heldout.jsonl')):
+            domain=p.parent.name;rows=load_jsonl(p)
+            if domain in heldout or len({r.get('family') or r['id'] for r in rows})<20:
+                raise ValueError('additional retention development population is empty, too small or duplicated')
+            if any(prompt_fingerprint(r) in training_prompts or str(r.get('family') or r['id']) in training_families for r in rows):
+                raise ValueError('retention development tasks overlap training')
+            heldout[domain]=rows;retention_files[str(p)]=file_sha256(p)
     if 'code' in pools:
         # MOPD uses the same trusted verifier as specialist RL. Never fall back
         # to executing sampled programs inside the trainer.
@@ -961,10 +988,12 @@ def run_mopd_consolidation(
     contract['datasets']={d:{s:file_sha256(root/d/(s+'.jsonl')) for s in ('train','heldout')} for d in pools}
     contract['teachers']={d:file_sha256(p) for d,p in teacher_ckpts.items()}
     contract['admissions']=teacher_admissions
+    contract['retention_evaluations']=retention_files
     contract['mopd_pool']=file_sha256(mopd_pool_path) if mopd_pool_path.is_file() else None
     contract=bind_recipe(contract,dict(prompts_per_rank=prompts_per_rank,group_size=group_size,lr=lr,
         pack_length=pack_length,microbatch=microbatch,oprd_weight=oprd_weight,top_k=top_k,kl_cap=kl_cap,
-        resident_teachers=resident_teachers,parent_anchor_domains=sorted(anchors),eval_every=eval_every,precision=precision,portable=portable),student_weights)
+        resident_teachers=resident_teachers,parent_anchor_domains=sorted(anchors),development_selection=development_selection,
+        eval_every=eval_every,precision=precision,portable=portable),student_weights)
     if resume:
         payload=torch.load(out/'ckpt-latest.pt',map_location='cpu',weights_only=False,mmap=True)
         assert_resume_contract(payload,contract)
@@ -1065,7 +1094,8 @@ def run_mopd_consolidation(
                 records_path=out/'evaluations'/'initial',checkpoint={'sha256':contract.get('warm_start_sha256') or parent_sha})
         state['initial_report']=initial_rep
         initial_gate=compare_against_baseline(base_rep,initial_rep)
-        if initial_gate['passed']:
+        initial_selection=compare_against_baseline(base_rep,initial_rep,purpose='regression') if development_selection else initial_gate
+        if initial_selection['passed']:
             best_comp=initial_rep['_composite']
             state.update(best_composite=best_comp,promotion=initial_gate)
             rank_zero_io(dist,lambda:atomic_save(best_path,dict(
@@ -1075,7 +1105,7 @@ def run_mopd_consolidation(
 
     signal.signal(signal.SIGTERM,_handle_signal)
     signal.signal(signal.SIGINT,_handle_signal)
-    deadline = time.time() + hours * 3600.0
+    deadline = min(time.time() + hours * 3600.0,deadline or float('inf'))
     for step in range(state['step'],max_steps):
         if _should_stop(dist,deadline,out):
             break
@@ -1091,11 +1121,12 @@ def run_mopd_consolidation(
                     records_path=out/'evaluations'/f'step-{step+1}',checkpoint={'step':step+1}
                 )
             gate = compare_against_baseline(base_rep, rep)
+            selection_gate=compare_against_baseline(base_rep,rep,purpose='regression') if development_selection else gate
             warm_start_gate = compare_against_baseline(state.get('initial_report',base_rep),rep,purpose='regression')
             if dist.rank == 0:
                 print(json.dumps({"mopd_eval": step + 1, "report": rep, "gate": gate,
                                   'warm_start_gate':warm_start_gate}), flush=True)
-            if rep["_composite"] > best_comp and gate['passed'] and warm_start_gate['passed']:
+            if rep["_composite"] > best_comp and selection_gate['passed'] and warm_start_gate['passed']:
                 best_comp = rep["_composite"]
                 state.update(best_composite=best_comp,promotion=gate)
                 rank_zero_io(dist,lambda:atomic_save(best_path,dict(
@@ -1110,6 +1141,7 @@ def run_mopd_consolidation(
         student.load_state_dict(best["model"], strict=True)
     def export():
         export_hf_safetensors(student, init_p, export_dir, metadata={"teachers": sorted(teacher_ckpts), 'parent_retention_anchors':sorted(anchors), "oprd_weight": oprd_weight, "best_composite": best_comp,
+            'development_selection_only':development_selection,'release_admission':False,
             'contract':contract,'promotion':state['promotion'],'domain_tokens':state['domain_tokens'],
             'independent_final_qualification':'required'})
     rank_zero_io(dist,export)

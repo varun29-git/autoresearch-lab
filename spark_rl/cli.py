@@ -42,6 +42,7 @@ def _cmd_train_specialist(args) -> int:
         heldout_path=args.heldout,
         output_dir=args.output,
         hours=args.hours if args.hours is not None else spec.hours,
+        deadline=args.deadline,
         max_steps=args.max_steps,
         prompts_per_rank=args.prompts_per_rank,
         group_size=args.group if args.group is not None else spec.group_size,
@@ -49,6 +50,7 @@ def _cmd_train_specialist(args) -> int:
         pack_length=args.pack_length,
         microbatch=args.microbatch,
         eval_every=args.eval_every,
+        checkpoint_every=args.checkpoint_every,
         keep_last=args.keep_last,
         precision=args.precision,
         portable=args.portable,
@@ -78,6 +80,7 @@ def _cmd_consolidate_mopd(args) -> int:
         output_dir=args.output,
         export_dir=args.export_dir,
         hours=args.hours,
+        deadline=args.deadline,
         max_steps=args.max_steps,
         prompts_per_rank=args.prompts_per_rank,
         group_size=args.group,
@@ -89,6 +92,8 @@ def _cmd_consolidate_mopd(args) -> int:
         top_k=args.top_k,
         resident_teachers=not args.offload_teachers,
         parent_anchor_domains=tuple(args.parent_anchors),
+        retention_eval_root=args.retention_eval_root,
+        development_selection=args.development_selection,
         resume=args.resume,
         eval_every=args.eval_every,
         precision=args.precision,
@@ -138,6 +143,7 @@ def build_parser() -> argparse.ArgumentParser:
     s2.add_argument("--heldout", required=True)
     s2.add_argument("--output", required=True)
     s2.add_argument("--hours", type=float)
+    s2.add_argument('--deadline',type=float,help='Absolute UTC Unix campaign stop boundary')
     s2.add_argument("--max-steps", type=int, default=500)
     s2.add_argument("--prompts-per-rank", type=int, default=16)
     s2.add_argument("--group", type=int)
@@ -145,6 +151,7 @@ def build_parser() -> argparse.ArgumentParser:
     s2.add_argument("--pack-length", type=int, default=16384)
     s2.add_argument("--microbatch", type=int, default=2)
     s2.add_argument("--eval-every", type=int, default=20)
+    s2.add_argument('--checkpoint-every',type=int,default=20)
     s2.add_argument("--keep-last", type=int, default=3)
     s2.add_argument("--precision", choices=("fp8", "bf16"), default="fp8")
     s2.add_argument("--portable", action="store_true")
@@ -163,6 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
     s3.add_argument("--output", required=True)
     s3.add_argument("--export-dir", required=True)
     s3.add_argument("--hours", type=float, default=36.0)
+    s3.add_argument('--deadline',type=float,help='Absolute UTC Unix campaign stop boundary')
     s3.add_argument("--max-steps", type=int, default=400)
     s3.add_argument("--prompts-per-rank", type=int, default=8)
     s3.add_argument("--group", type=int, default=2)
@@ -175,6 +183,8 @@ def build_parser() -> argparse.ArgumentParser:
     s3.add_argument("--offload-teachers", action="store_true")
     s3.add_argument('--parent-anchors',nargs='*',default=[],choices=SPECIALIST_ORDER,
                     help='Explicit retention-only domains using the selected parent; never claimed as improved specialists')
+    s3.add_argument('--retention-eval-root',help='Additional development-only protected episode suites')
+    s3.add_argument('--development-selection',action='store_true',help='Keep nonregressing development candidates; independent release admission remains required')
     s3.add_argument("--eval-every", type=int, default=25)
     s3.add_argument("--precision", choices=("fp8", "bf16"), default="fp8")
     s3.add_argument("--portable", action="store_true")

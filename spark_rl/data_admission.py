@@ -87,7 +87,7 @@ def assert_training_data(train, heldout, domain):
     return report
 
 
-def assert_dataset_receipt(train_path,heldout_path,domain):
+def assert_dataset_receipt(train_path,heldout_path,domain,*,purpose='learning'):
     from spark_rl.state_contract import file_sha256
     root=Path(train_path).resolve().parent.parent
     manifest=root/'MANIFEST.json'
@@ -97,6 +97,8 @@ def assert_dataset_receipt(train_path,heldout_path,domain):
         raise ValueError('dataset requires a fresh split and benchmark exclusion receipt')
     if receipt.get('domains',{}).get(domain,{}).get('admitted') is not True:
         raise ValueError('domain data was not admitted')
+    if receipt.get('roles',{}).get(domain)=='retention_only' and purpose!='retention':
+        raise ValueError('parent-retention data is not admitted for learning a new specialist')
     for path in (train_path,heldout_path):
         relative=str(Path(path).resolve().relative_to(root))
         if receipt.get('files',{}).get(relative)!=file_sha256(path):
