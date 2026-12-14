@@ -49,8 +49,28 @@ def certify(*, checkpoint, baseline_report, candidate_report, final_tasks, train
     return result
 
 
-def require_teacher_admission(checkpoint,domain):
+def certify_parent_anchor(checkpoint, parent_model, domain):
+    """Explicit retention role; this receipt makes no superiority claim."""
+    sha=file_sha256(checkpoint)
+    if sha!=file_sha256(parent_model):raise ValueError('retention anchor must be the selected parent bytes')
+    result=dict(schema='spark_parent_retention_anchor_v1',passed=True,domain=domain,
+        role='retention_only',checkpoint_sha256=sha,parent_model_sha256=sha)
+    target=Path(str(checkpoint)+f'.{domain}.anchor.json')
+    with target.open('x') as stream:json.dump(result,stream,indent=2)
+    return result
+
+
+def require_teacher_admission(checkpoint,domain,*,allow_parent_anchor=False):
     path=Path(str(checkpoint)+'.admission.json')
+    if not path.is_file() and allow_parent_anchor:
+        anchor=Path(str(checkpoint)+f'.{domain}.anchor.json')
+        if anchor.is_file():
+            r=json.loads(anchor.read_text());sha=file_sha256(checkpoint)
+            if (r.get('schema')!='spark_parent_retention_anchor_v1' or r.get('passed') is not True
+                or r.get('role')!='retention_only' or r.get('domain')!=domain
+                or r.get('checkpoint_sha256')!=sha or r.get('parent_model_sha256')!=sha):
+                raise ValueError('parent retention anchor identity mismatch')
+            return r
     if not path.is_file():raise ValueError(f'independent teacher qualification missing for {domain}')
     r=json.loads(path.read_text())
     if r.get('schema')!='spark_teacher_admission_v2' or r.get('passed') is not True or r.get('domain')!=domain:

@@ -66,3 +66,22 @@ def test_mopd_preserves_sampled_tokens_and_frozen_teacher():
 
 def test_trainable_teacher_is_rejected():
     with pytest.raises(ValueError,match='frozen'):consolidator(teacher=Model())
+
+
+def test_parent_anchor_is_explicit_and_not_a_specialist_promotion(tmp_path):
+    from spark_rl.teacher_admission import certify_parent_anchor,require_teacher_admission
+    from spark_rl.mopd import load_teacher_models
+    parent=tmp_path/'model.safetensors';parent.write_bytes(b'parent-artifact')
+    for domain in ['science','math']:certify_parent_anchor(parent,parent,domain)
+    with pytest.raises(ValueError,match='independent teacher'):require_teacher_admission(parent,'science')
+    assert require_teacher_admission(parent,'science',allow_parent_anchor=True)['role']=='retention_only'
+    calls=[]
+    def build(path):calls.append(path);return Model().eval().requires_grad_(False)
+    teachers,_,_=load_teacher_models({'science':parent,'math':parent},build_teacher_fn=build,
+        device=torch.device('cpu'),parent_anchor_domains=('science','math'))
+    assert teachers['science'] is teachers['math']
+    assert len(calls)==1
+    changed=tmp_path/'other.safetensors';changed.write_bytes(b'changed')
+    with pytest.raises(ValueError):certify_parent_anchor(changed,parent,'science')
+    parent.write_bytes(b'modified')
+    with pytest.raises(ValueError):require_teacher_admission(parent,'science',allow_parent_anchor=True)

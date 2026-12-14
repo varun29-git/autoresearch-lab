@@ -41,24 +41,36 @@ def load_teacher_models(
     device: torch.device,
     resident_on_device: bool = True,
     require_admission: bool = True,
+    parent_anchor_domains: tuple[str, ...] = (),
 ) -> tuple[dict[str, torch.nn.Module] | None, dict[str, dict] | None, torch.nn.Module | None]:
     """Load specialist teachers either resident on GPU (default) or in CPU host RAM."""
+    admissions={}
     if require_admission:
         from spark_rl.teacher_admission import require_teacher_admission
-        for domain,path in teacher_ckpts.items():require_teacher_admission(path,domain)
+        for domain,path in teacher_ckpts.items():
+            admissions[domain]=require_teacher_admission(path,domain,allow_parent_anchor=domain in parent_anchor_domains)
+    if parent_anchor_domains and (not require_admission or not resident_on_device):
+        raise ValueError('parent anchors require certified resident loading')
     if resident_on_device:
         models: dict[str, torch.nn.Module] = {}
+        anchor_cache={}
         for domain, path in sorted(teacher_ckpts.items()):
             p = Path(path)
             if not p.exists():
                 raise FileNotFoundError(f"Missing specialist teacher checkpoint for {domain}: {p}")
+            anchor=admissions.get(domain,{}).get('schema')=='spark_parent_retention_anchor_v1'
+            if anchor and admissions[domain]['checkpoint_sha256'] in anchor_cache:
+                models[domain]=anchor_cache[admissions[domain]['checkpoint_sha256']]
+                continue
             model = build_teacher_fn(p)
-            payload = torch.load(p, map_location="cpu", mmap=True, weights_only=False)
-            raw = payload["model"] if isinstance(payload, dict) and "model" in payload else payload
-            model.load_state_dict(raw, strict=True)
+            if not anchor:
+                payload = torch.load(p, map_location="cpu", mmap=True, weights_only=False)
+                raw = payload["model"] if isinstance(payload, dict) and "model" in payload else payload
+                model.load_state_dict(raw, strict=True)
             model.to(device=device, dtype=torch.bfloat16 if device.type == "cuda" else torch.float32)
             model.eval().requires_grad_(False)
             models[domain] = model
+            if anchor:anchor_cache[admissions[domain]['checkpoint_sha256']]=model
         return models, None, None
 
     bank: dict[str, dict] = {}

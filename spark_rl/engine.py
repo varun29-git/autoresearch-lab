@@ -901,6 +901,7 @@ def run_mopd_consolidation(
     kl_cap: float = 6.0,
     top_k: int = 0,
     resident_teachers: bool = True,
+    parent_anchor_domains: tuple[str, ...] = (),
     eval_every: int = 25,
     precision: str = "fp8",
     portable: bool = False,
@@ -919,7 +920,15 @@ def run_mopd_consolidation(
     from spark_rl.teacher_admission import require_teacher_admission
     from spark_rl.data_admission import assert_training_data,assert_dataset_receipt
     parent_sha=file_sha256(init_p/'model.safetensors')
-    teacher_admissions={d:require_teacher_admission(p,d) for d,p in teacher_ckpts.items()}
+    anchors=set(parent_anchor_domains)
+    if not anchors.issubset(teacher_ckpts):raise ValueError('parent anchor has no matching domain pool')
+    if anchors==set(teacher_ckpts):raise ValueError('MOPD requires at least one independently improved specialist')
+    for d in anchors:
+        if Path(teacher_ckpts[d]).resolve()!=(init_p/'model.safetensors').resolve():
+            raise ValueError('parent anchors must load the selected initialization safetensors')
+    teacher_admissions={d:require_teacher_admission(p,d,allow_parent_anchor=d in anchors) for d,p in teacher_ckpts.items()}
+    if any((d in anchors)!=(r.get('schema')=='spark_parent_retention_anchor_v1') for d,r in teacher_admissions.items()):
+        raise ValueError('teacher improvement and parent-retention roles must be explicit')
     if any(r.get('parent_model_sha256')!=parent_sha for r in teacher_admissions.values()):
         raise ValueError('specialist qualification is not against the selected released parent')
     pools,heldout={},{}
@@ -955,7 +964,7 @@ def run_mopd_consolidation(
     contract['mopd_pool']=file_sha256(mopd_pool_path) if mopd_pool_path.is_file() else None
     contract=bind_recipe(contract,dict(prompts_per_rank=prompts_per_rank,group_size=group_size,lr=lr,
         pack_length=pack_length,microbatch=microbatch,oprd_weight=oprd_weight,top_k=top_k,kl_cap=kl_cap,
-        resident_teachers=resident_teachers,eval_every=eval_every,precision=precision,portable=portable),student_weights)
+        resident_teachers=resident_teachers,parent_anchor_domains=sorted(anchors),eval_every=eval_every,precision=precision,portable=portable),student_weights)
     if resume:
         payload=torch.load(out/'ckpt-latest.pt',map_location='cpu',weights_only=False,mmap=True)
         assert_resume_contract(payload,contract)
@@ -987,7 +996,8 @@ def run_mopd_consolidation(
         return tm
 
     resident_map, cpu_bank, cpu_shell = load_teacher_models(
-        teacher_ckpts, build_teacher_fn=_build_teacher, device=device, resident_on_device=resident_teachers
+        teacher_ckpts, build_teacher_fn=_build_teacher, device=device, resident_on_device=resident_teachers,
+        parent_anchor_domains=tuple(sorted(anchors))
     )
     from spark_cpt.train import build_optimizer
     opt = build_optimizer(student, SimpleNamespace(train_rows_from=0, peak_lr=lr, weight_decay=0.0))
@@ -1099,7 +1109,7 @@ def run_mopd_consolidation(
         best = torch.load(best_path, map_location="cpu", weights_only=False)
         student.load_state_dict(best["model"], strict=True)
     def export():
-        export_hf_safetensors(student, init_p, export_dir, metadata={"teachers": sorted(teacher_ckpts), "oprd_weight": oprd_weight, "best_composite": best_comp,
+        export_hf_safetensors(student, init_p, export_dir, metadata={"teachers": sorted(teacher_ckpts), 'parent_retention_anchors':sorted(anchors), "oprd_weight": oprd_weight, "best_composite": best_comp,
             'contract':contract,'promotion':state['promotion'],'domain_tokens':state['domain_tokens'],
             'independent_final_qualification':'required'})
     rank_zero_io(dist,export)

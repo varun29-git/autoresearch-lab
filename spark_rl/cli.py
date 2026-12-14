@@ -88,6 +88,7 @@ def _cmd_consolidate_mopd(args) -> int:
         kl_cap=args.kl_cap,
         top_k=args.top_k,
         resident_teachers=not args.offload_teachers,
+        parent_anchor_domains=tuple(args.parent_anchors),
         resume=args.resume,
         eval_every=args.eval_every,
         precision=args.precision,
@@ -172,6 +173,8 @@ def build_parser() -> argparse.ArgumentParser:
     s3.add_argument("--kl-cap", type=float, default=6.0,help="Diagnostic KL threshold; never clips corrective gradients")
     s3.add_argument("--top-k", type=int, default=0, help="0: exact full-vocabulary distillation; positive: explicit conditional top-K approximation")
     s3.add_argument("--offload-teachers", action="store_true")
+    s3.add_argument('--parent-anchors',nargs='*',default=[],choices=SPECIALIST_ORDER,
+                    help='Explicit retention-only domains using the selected parent; never claimed as improved specialists')
     s3.add_argument("--eval-every", type=int, default=25)
     s3.add_argument("--precision", choices=("fp8", "bf16"), default="fp8")
     s3.add_argument("--portable", action="store_true")
