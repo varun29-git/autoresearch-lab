@@ -37,6 +37,27 @@ def parse(value):
     return value
 
 
+def origin_family(cfg, split, key):
+    """Native and Roman renderings of a task must remain in the same split."""
+    return f"indicifeval/{cfg}/{split.removesuffix('_roman')}/{key}"
+
+
+def grouped_split(rows, *, heldout_frac, min_heldout):
+    by_lang = {}
+    for row in rows:
+        by_lang.setdefault(row['lang'], {}).setdefault(row['family'], []).append(row)
+    rng = random.Random(1701)
+    train, heldout = [], []
+    for lang in sorted(by_lang):
+        groups = by_lang[lang]
+        families = sorted(groups)
+        rng.shuffle(families)
+        count = min(len(families), max(min_heldout, int(len(families) * heldout_frac)))
+        for i, family in enumerate(families):
+            (heldout if i < count else train).extend(sorted(groups[family], key=lambda r:r['id']))
+    return train, heldout
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -61,12 +82,14 @@ def main():
                     prompt = str(r.get("prompt") or "").strip()
                     if not ids or kwargs is None or not prompt:
                         continue
-                    key = str(r.get("key") or len(rows))
+                    if r.get('key') is None:
+                        continue  # No stable cross-script origin: do not invent an independent family.
+                    key = str(r['key'])
                     item_id = f"indicifeval/{cfg}/{split}/{key}"
                     mode = deterministic_mode(item_id)
                     rows.append({
                         "id": item_id,
-                        "family": item_id,
+                        "family": origin_family(cfg, split, key),
                         "domain": "indic_if",
                         "pool": "indic_if",
                         "check": "ifeval_g",
@@ -84,17 +107,8 @@ def main():
                     kept += 1
                 print(json.dumps({"cfg": cfg, "split": split, "kept": kept}), flush=True)
 
-    by_lang: dict[str, list[dict]] = {}
-    for r in rows:
-        by_lang.setdefault(r["lang"], []).append(r)
-
-    rng = random.Random(1701)
-    train, heldout = [], []
-    for lang, rs in by_lang.items():
-        rng.shuffle(rs)
-        n_held = max(args.min_heldout, int(len(rs) * args.heldout_frac))
-        heldout.extend(rs[:n_held])
-        train.extend(rs[n_held:])
+    train, heldout = grouped_split(rows, heldout_frac=args.heldout_frac,
+                                  min_heldout=args.min_heldout)
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

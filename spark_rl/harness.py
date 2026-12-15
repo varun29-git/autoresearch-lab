@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -279,13 +280,34 @@ def _check_tool_call_details(text: str, gold, tools) -> tuple[float, float, str]
     return score, bonus, "Tool call argument value mismatch; check types, units, and exact parameters."
 
 
+def completion_language_gate(item: dict, text: str) -> bool:
+    """Respect requested output script, independently of reasoning language.
+
+    An explicit IFEval response-language instruction is checked by its official
+    checker. Applying the dataset's prompt-language script gate as well would
+    incorrectly reject a correctly requested foreign-language response.
+    Romanized dataset views use a Latin script check, not native-script gating
+    or a minimum-prose-length language heuristic.
+    """
+    if item.get('check') in ('ifeval', 'ifeval_g'):
+        gold = item.get('gold') or {}
+        if any(i == 'language:response_language' and (k or {}).get('language')
+               for i, k in zip(gold.get('instruction_id_list', []), gold.get('kwargs', []))):
+            return True
+    target = item.get('target') or item.get('lang') or 'en'
+    if item.get('script') == 'roman' and target != 'en':
+        share, letters = R.script_share(text, 'en')
+        return not letters or share >= R.SCRIPT_SHARE
+    return bool(R.language_gate(text, target))
+
+
 def verify_completion(item: dict, text: str, *, finished: bool) -> VerifyResult:
     """Verify any single-turn item and construct leakage-safe diagnostic feedback for SDPO."""
     check = item["check"]
     gold = item.get("gold")
     mode = item.get("mode", "off")
     target_lang = item.get("target") or item.get("lang") or "en"
-    lang_ok = bool(R.language_gate(text, target_lang))
+    lang_ok = completion_language_gate(item, text)
     looped = bool(R.looped(text))
 
     if mode in ("low", "high") and "</think>" not in text:
@@ -432,8 +454,15 @@ def shape_group_rewards(
     cap: int,
     *,
     length_weight: float = 0.0,
+    outcome_only: bool = False,
 ) -> list[float]:
-    """Outcome-first JustRL / Arora-Zanette length shaping (wrong answers never get speed bonuses)."""
+    """Binary code outcomes, or bounded auxiliary shaping with correctness dominance."""
+    if len(results) != len(token_counts) or cap <= 0:
+        raise ValueError('reward results, lengths and positive cap must agree')
+    if not math.isfinite(length_weight) or length_weight < 0:
+        raise ValueError('length weight must be finite and nonnegative')
+    if outcome_only:
+        return [float(r.correct and r.finished) for r in results]
     corrects = [r.correct for r in results]
     bonuses = [0.0] * len(results)
     if length_weight > 0:
@@ -447,8 +476,7 @@ def shape_group_rewards(
                     bonuses[i] = 0.5 * length_weight * z
     rewards = []
     for r, n_tok, l_bonus in zip(results, token_counts, bonuses):
-        rewards.append(
-            R.combine(
+        shaped = R.combine(
                 r.score,
                 lang_ok=r.lang_ok,
                 fmt_bonus=r.format_bonus,
@@ -457,7 +485,10 @@ def shape_group_rewards(
                 overlong=R.overlong_penalty(n_tok, cap),
                 length=l_bonus,
             )
-        )
+        # Repetition + overlong + length penalties previously let a correct
+        # closed answer fall below a short wrong answer. Preserve a strict gap.
+        rewards.append(max(0.75, min(1.25, shaped)) if r.correct
+                       else max(-0.75, min(0.25, shaped)))
     return rewards
 
 

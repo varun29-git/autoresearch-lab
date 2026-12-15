@@ -409,7 +409,9 @@ class SpecialistTrainer:
             all_res = grp_res + [e[0] for e in extras]
             all_vr = grp_vr + [e[1] for e in extras]
             toks = [len(r["ids"]) for r in all_res]
-            rewards = shape_group_rewards(all_vr, toks, caps[k], length_weight=self.spec.length_weight)
+            rewards = shape_group_rewards(all_vr, toks, caps[k],
+                                          length_weight=self.spec.length_weight,
+                                          outcome_only=self.domain == 'code')
             adv, keep = group_advantages(rewards, len(rewards), mode=adv_mode)
 
             total_n += len(grp_res)
@@ -850,6 +852,10 @@ class SpecialistTrainer:
                 elif not gate["passed"]:
                     self.state["strikes"] += 1
                     if self.state["strikes"] >= 2:
+                        if self.domain == 'code':
+                            self.state['phase_ended_reason'] = 'two_failed_full_development_checks'
+                            self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")
+                            break
                         restores=self.state['restores']+1
                         lr_scale=self.state['lr_scale']*.5
                         best = torch.load(self.output / "ckpt-best.pt", map_location="cpu", weights_only=False)
