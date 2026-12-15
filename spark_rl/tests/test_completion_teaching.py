@@ -1,6 +1,6 @@
 import hashlib
 import pytest
-from spark_rl.completion_teaching import completion_profile,verified_python_reference
+from spark_rl.completion_teaching import completion_profile,verified_python_reference,recover_single_user_turn
 
 
 def test_every_assistant_eos_is_supervised():
@@ -23,3 +23,13 @@ def test_reference_binding_and_full_suite_are_mandatory():
     assert verified_python_reference(r)==code
     r['reference']='print(2)\n'
     with pytest.raises(ValueError):verified_python_reference(r)
+
+
+def test_recovered_prompt_must_roundtrip_including_system_and_mode():
+    class Tok:
+        def token_to_id(self,s):return {'<|User|>':20,'<|Bot|>':21,'</think>':4}[s]
+        def decode(self,ids,**kw):return 'question' if ids==[30] else 'answer'
+    row=dict(mode='low',ids=[0,20,30,1,0,21,3,40,4,50,1],loss_spans=[[7,11]])
+    prompt=lambda messages,mode:row['ids'][:7]
+    assert recover_single_user_turn(row,Tok(),prompt)[1]=='answer'
+    with pytest.raises(ValueError):recover_single_user_turn(row,Tok(),lambda messages,mode:[0,20,30])

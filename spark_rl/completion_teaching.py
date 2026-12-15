@@ -47,3 +47,28 @@ def verified_python_reference(item):
         raise ValueError('reference lacks suite binding')
     ast.parse(reference)
     return reference
+
+
+def recover_single_user_turn(row, tokenizer, render_prompt):
+    """Recover a code prompt only when it exactly roundtrips its real template.
+
+    This rejects lost system instructions, tool histories, partial packed
+    records and ambiguous role boundaries before making an answer-only view.
+    """
+    ids=row['ids'];spans=row['loss_spans']
+    user=tokenizer.token_to_id('<|User|>');bot=tokenizer.token_to_id('<|Bot|>')
+    if user is None or bot is None or len(spans)!=1 or ids.count(user)!=1 or ids.count(bot)!=1:
+        raise ValueError('one unambiguous user and assistant turn required')
+    start=ids.index(user)+1;end=ids.index(1,start)
+    messages=[dict(role='user',content=tokenizer.decode(ids[start:end],skip_special_tokens=False))]
+    lo,hi=spans[0]
+    if render_prompt(messages,mode=row['mode'])!=ids[:lo]:
+        raise ValueError('recovered user does not preserve the original generation prompt')
+    if hi!=len(ids) or ids[hi-1]!=1:
+        raise ValueError('final answer must have its original EOS')
+    target=ids[lo:hi-1]
+    if row['mode']!='off':
+        close=tokenizer.token_to_id('</think>')
+        if target.count(close)!=1:raise ValueError('ambiguous thinking boundary')
+        target=target[target.index(close)+1:]
+    return messages,tokenizer.decode(target,skip_special_tokens=False)
