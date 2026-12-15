@@ -821,14 +821,19 @@ class SpecialistTrainer:
                 break
             if info.get('skipped'):
                 consecutive_skips += 1
-                if self.domain == 'code' and consecutive_skips >= 4:
+                if self.domain == 'code' and consecutive_skips >= 3:
                     self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")
-                    raise RuntimeError('No code outcome-learning signal in four batches; verified bootstrap or teacher repair is required')
+                    raise RuntimeError('No code outcome-learning signal in three bounded batches; verified bootstrap or teacher repair is required')
                 # A skipped update must not trigger an evaluation/checkpoint
                 # merely because the unchanged update counter is divisible.
                 continue
             consecutive_skips = 0
-            if self.state["step"] % self.eval_every == 0:
+            support=None
+            if self.domain=='code':
+                from spark_rl.code_curriculum import outcome_support_window
+                support=outcome_support_window(history)
+            repair_required=bool(support and support['repair_required'])
+            if self.state["step"] % self.eval_every == 0 or repair_required:
                 self.sampler.load_from(self.model)
                 with rollout_attention():
                     rep = self.evaluate(
@@ -870,6 +875,11 @@ class SpecialistTrainer:
                 self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")
             elif self.state['step']%self.checkpoint_every==0:
                 self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")
+            if repair_required:
+                self.state['phase_ended_reason']='low_outcome_support_in_twenty_updates'
+                self.state['outcome_support']=support
+                self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")
+                break
 
         # Persist the final cursor/optimizer/RNG even on a requested stop between evaluations.
         self.save_step(f"ckpt-step-{self.state['step']:05d}.pt")

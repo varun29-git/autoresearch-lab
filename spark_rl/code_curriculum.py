@@ -24,6 +24,18 @@ def priority(counts):
     return 1.+4.*p*(1.-p)
 
 
+def outcome_support_window(history, *, window=20, minimum_fraction=.25):
+    """Use only ordinary training outcomes; sparse signal needs expert repair."""
+    accepted=[r for r in history if not r.get('skipped') and r.get('code_signal')]
+    if len(accepted)<window:return None
+    rows=accepted[-window:]
+    groups=sum(r['code_signal']['groups'] for r in rows)
+    mixed=sum(r['code_signal']['learning_groups'] for r in rows)
+    if groups<1:raise ValueError('missing ordinary code outcome groups')
+    return dict(updates=window,groups=groups,mixed_groups=mixed,
+                mixed_fraction=mixed/groups,repair_required=mixed/groups<minimum_fraction)
+
+
 def draw(items, history, *, count, seed, cursor):
     """One global, reproducible batch: 25% exploration; no rank collisions.
 
