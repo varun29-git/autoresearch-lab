@@ -152,10 +152,16 @@ def main():
     parser.add_argument('--region', default='us-east-1')
     parser.add_argument('--scratch', default='/tmp')
     parser.add_argument('--workers', type=int, default=3)
+    parser.add_argument('--oldest-first', action='store_true')
+    parser.add_argument('--max-shards', type=int)
     parser.add_argument('--inventory-only', action='store_true')
     args = parser.parse_args()
     shards = sorted(discover(args.root, now=time.time()),
-                    key=lambda shard: shard.files['stats.json'][2], reverse=True)
+                    key=lambda shard: shard.files['stats.json'][2], reverse=not args.oldest_first)
+    if args.max_shards is not None:
+        if args.max_shards < 1:
+            parser.error('--max-shards must be positive')
+        shards = shards[:args.max_shards]
     print(json.dumps(dict(event='inventory', shards=len(shards),
                           accepted=sum(s.stats['accepted'] for s in shards),
                           input_bytes=sum(s.files[name][1] for s in shards for name in DATA_FILES))),
@@ -165,7 +171,8 @@ def main():
     if not shards:
         raise RuntimeError('no complete translation shards found')
     s3 = boto3.client('s3', region_name=args.region, config=Config(
-        connect_timeout=10, read_timeout=90, retries={'mode': 'standard', 'total_max_attempts': 4}))
+        max_pool_connections=max(10, args.workers), connect_timeout=10, read_timeout=90,
+        retries={'mode': 'standard', 'total_max_attempts': 4}))
     s3.head_bucket(Bucket=args.bucket, ExpectedBucketOwner=args.owner)
     worker = Transfer(s3, args.bucket, args.owner, args.prefix, args.scratch)
     uploaded = skipped = failures = sent = 0
